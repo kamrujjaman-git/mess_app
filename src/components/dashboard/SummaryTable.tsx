@@ -5,7 +5,12 @@ import { Download } from "lucide-react";
 import Image from "next/image";
 import { toast } from "react-hot-toast";
 import type { Member, MemberSummary } from "@/lib/mess";
-import { buildWhatsAppLink, formatCurrency, formatMonthLabel } from "@/lib/mess";
+import {
+  buildMonthlySummaryWhatsAppLink,
+  formatCurrency,
+  formatMonthKey,
+  formatMonthLabel,
+} from "@/lib/mess";
 import { DashboardSectionHeader } from "./DashboardSectionHeader";
 
 interface SummaryTableProps {
@@ -145,6 +150,10 @@ export const SummaryTable = memo(function SummaryTable({
 
   function renderMemberRow(member: MemberSummary) {
     const inactive = member.status !== "active";
+    const whatsappHref = buildMonthlySummaryWhatsAppLink(
+      member,
+      monthKey ?? formatMonthKey(new Date())
+    );
     const cellClass = inactive
       ? "border-b border-subtle/80 bg-elevated/80 px-6 py-4 text-muted transition-colors group-hover:bg-elevated dark:bg-elevated/60 dark:text-muted dark:group-hover:bg-elevated/80"
       : "border-b border-subtle/80 px-6 py-4 transition-colors group-hover:bg-elevated/80 dark:border-subtle dark:group-hover:bg-elevated/50";
@@ -159,17 +168,29 @@ export const SummaryTable = memo(function SummaryTable({
                 INACTIVE
               </span>
             )}
-            {isAdmin && member.whatsAppNumber && (
-              <a
-                href={buildWhatsAppLink({ name: member.name, whatsAppNumber: member.whatsAppNumber }, member.finalBalance)}
-                target="_blank"
-                rel="noreferrer"
-                className="summary-chat-link inline-flex h-8 w-8 items-center justify-center rounded-full border border-brand-secondary/30 bg-kpi-sage text-brand-secondary transition hover:bg-kpi-sage/80"
-                aria-label={`Open WhatsApp for ${member.name}`}
-                title={`Open WhatsApp for ${member.name}`}
-              >
-                <WhatsAppActionIcon />
-              </a>
+            {isAdmin && (
+              whatsappHref ? (
+                <a
+                  href={whatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="summary-chat-link inline-flex h-8 w-8 items-center justify-center rounded-full border border-brand-secondary/30 bg-kpi-sage text-brand-secondary transition hover:bg-kpi-sage/80"
+                  aria-label={`Open WhatsApp summary for ${member.name}`}
+                  title={`Open WhatsApp summary for ${member.name}`}
+                >
+                  <WhatsAppActionIcon />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  className="summary-chat-link inline-flex h-8 w-8 cursor-not-allowed items-center justify-center rounded-full border border-subtle bg-elevated text-muted"
+                  aria-label={`No valid WhatsApp number saved for ${member.name}`}
+                  title="No valid WhatsApp number saved"
+                >
+                  <WhatsAppActionIcon />
+                </button>
+              )
             )}
           </div>
         </td>
@@ -277,6 +298,10 @@ export const SummaryTable = memo(function SummaryTable({
           const inactive = member.status !== "active";
           const expanded = expandedMemberId === member.id;
           const detailsId = `summary-member-details-${member.id}`;
+          const whatsappHref = buildMonthlySummaryWhatsAppLink(
+            member,
+            monthKey ?? formatMonthKey(new Date())
+          );
           return (
             <div
               key={member.id}
@@ -340,17 +365,30 @@ export const SummaryTable = memo(function SummaryTable({
                       <dd className="font-medium tabular-nums"><BalanceBadge amount={member.finalBalance} /></dd>
                     </div>
                   </dl>
-                  {isAdmin && member.whatsAppNumber && (
-                    <a
-                      href={buildWhatsAppLink({ name: member.name, whatsAppNumber: member.whatsAppNumber }, member.finalBalance)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="clay-pill mt-3 inline-flex h-9 items-center gap-2 border border-brand-secondary/30 bg-kpi-sage px-3 text-sm font-medium text-brand-secondary transition hover:bg-kpi-sage/80"
-                      aria-label={`Open WhatsApp for ${member.name}`}
-                    >
-                      <WhatsAppActionIcon />
-                      Contact member
-                    </a>
+                  {isAdmin && (
+                    whatsappHref ? (
+                      <a
+                        href={whatsappHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="clay-pill mt-3 inline-flex h-9 items-center gap-2 border border-brand-secondary/30 bg-kpi-sage px-3 text-sm font-medium text-brand-secondary transition hover:bg-kpi-sage/80"
+                        aria-label={`Send monthly WhatsApp summary to ${member.name}`}
+                      >
+                        <WhatsAppActionIcon />
+                        Send monthly summary
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        title="No valid WhatsApp number saved"
+                        className="clay-pill mt-3 inline-flex h-9 cursor-not-allowed items-center gap-2 border border-subtle bg-elevated px-3 text-sm font-medium text-muted"
+                        aria-label={`No valid WhatsApp number saved for ${member.name}`}
+                      >
+                        <WhatsAppActionIcon />
+                        WhatsApp unavailable
+                      </button>
+                    )
                   )}
                 </div>
               ) : null}

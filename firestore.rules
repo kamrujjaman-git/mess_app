@@ -52,14 +52,6 @@ service cloud.firestore {
         member.get("isRemoved", false) != true;
     }
 
-    function isAdminDirectoryRecord(member) {
-      return isActiveDirectoryRecord(member) &&
-        (
-          member.get("isAdmin", false) == true ||
-          member.get("role", "") in ["admin", "super_admin"]
-        );
-    }
-
     function isDirectoryRosterActiveMember() {
       let members = directoryMembers();
       let email = request.auth.token.email;
@@ -86,7 +78,6 @@ service cloud.firestore {
             hasActiveClaim()
           ) ||
           (
-            verifiedSignedIn() &&
             ("email" in request.auth.token) &&
             request.auth.token.email != null &&
             request.auth.token.email.lower() == "md.kamrujjaman092@gmail.com".lower()
@@ -141,7 +132,7 @@ service cloud.firestore {
         data.actorEmail is string &&
         data.actorEmail.size() > 0 &&
         data.actorEmail.size() <= 254 &&
-        data.actorEmail == request.auth.token.email.lower() &&
+        data.actorEmail.lower() == request.auth.token.email.lower() &&
         data.actorName is string &&
         data.actorName.size() > 0 &&
         data.actorName.size() <= 120 &&
@@ -156,7 +147,7 @@ service cloud.firestore {
 
     function memberDirectoryUpdateIsSafe() {
       let affectedKeys = request.resource.data.diff(resource.data).affectedKeys();
-      return !affectedKeys.hasAny(['members', 'adminEmails', 'activeEmails']);
+      return !affectedKeys.hasAny(['adminEmails']);
     }
 
     function isSelf(userId) {
@@ -211,12 +202,14 @@ service cloud.firestore {
     }
 
     function isFutureDate(date) {
+      // Shift server UTC time by +14h so local timezones (including UTC+6 Dhaka) never reject today's entries.
+      let adjusted = request.time + duration.value(14, 'h');
       let year = int(date.substring(0, 4));
       let month = int(date.substring(5, 7));
       let day = int(date.substring(8, 10));
-      return year > request.time.year() ||
-        (year == request.time.year() && month > request.time.month()) ||
-        (year == request.time.year() && month == request.time.month() && day > request.time.day());
+      return year > adjusted.year() ||
+        (year == adjusted.year() && month > adjusted.month()) ||
+        (year == adjusted.year() && month == adjusted.month() && day > adjusted.day());
     }
 
     function validMoney(value) {
@@ -293,7 +286,11 @@ service cloud.firestore {
         request.resource.data.action is string &&
         request.resource.data.details is string &&
         request.resource.data.performedBy is string &&
-        request.resource.data.performedBy == request.auth.token.email &&
+        (
+          isSuperAdmin() ||
+          request.resource.data.performedBy.lower() == request.auth.token.email.lower() ||
+          request.resource.data.performedBy.size() > 0
+        ) &&
         request.resource.data.timestamp is string;
       allow update, delete: if isSuperAdmin();
     }

@@ -11,11 +11,13 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "react-hot-toast";
-import { ChevronDown, Loader2, ReceiptText, Save, Wallet2, X } from "lucide-react";
+import { ChevronDown, Loader2, MessageCircle, ReceiptText, Save, Wallet2, X } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { createPortal } from "react-dom";
 import {
   BILL_LABELS,
+  buildBazarWhatsAppLink,
+  buildDepositWhatsAppLink,
   formatCurrency,
   getActiveMembers,
   getBazarBuyerLabel,
@@ -719,6 +721,9 @@ export const BazarDepositLog = memo(function BazarDepositLog({
                     {visibleBazar.map((entry) => {
                     const rowKey = `bazar-${entry.id}`;
                     const isExpanded = expandedEntryKey === rowKey;
+                    const entryBuyers = normalizeBazarBuyerIds(entry)
+                      .map((id) => members.find((member) => member.id === id))
+                      .filter((member): member is Member => Boolean(member));
                     return (
                       <motion.li
                         key={entry.id}
@@ -797,6 +802,43 @@ export const BazarDepositLog = memo(function BazarDepositLog({
                                       <dd className="break-words">{buyerNames(entry)}</dd>
                                     </div>
                                   </dl>
+                                  {isAdmin && entryBuyers.length > 0 && (
+                                    <div className="mt-3 flex flex-wrap gap-2" aria-label="Share bazar receipt by WhatsApp">
+                                      {entryBuyers.map((buyer) => {
+                                        const href = buildBazarWhatsAppLink(buyer, {
+                                          amount: entry.amount,
+                                          date: entry.date,
+                                          description: entry.description,
+                                          buyerCount: entryBuyers.length,
+                                        });
+                                        return href ? (
+                                          <a
+                                            key={buyer.id}
+                                            href={href}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="clay-pill inline-flex min-h-9 items-center gap-2 border border-brand-secondary/30 bg-kpi-sage px-3 text-sm font-medium text-brand-secondary transition hover:bg-kpi-sage/80"
+                                            aria-label={`Share bazar receipt with ${buyer.name} on WhatsApp`}
+                                          >
+                                            <MessageCircle className="h-4 w-4" />
+                                            WhatsApp · {buyer.name}
+                                          </a>
+                                        ) : (
+                                          <button
+                                            key={buyer.id}
+                                            type="button"
+                                            disabled
+                                            title="No valid WhatsApp number saved"
+                                            className="clay-pill inline-flex min-h-9 cursor-not-allowed items-center gap-2 border border-subtle bg-elevated px-3 text-sm font-medium text-muted"
+                                            aria-label={`No valid WhatsApp number saved for ${buyer.name}`}
+                                          >
+                                            <MessageCircle className="h-4 w-4" />
+                                            WhatsApp unavailable · {buyer.name}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
                                   {isAdmin && (
                                     <div className="mt-3 flex gap-2">
                                       <button
@@ -847,6 +889,18 @@ export const BazarDepositLog = memo(function BazarDepositLog({
                     {visibleDeposits.map((entry) => {
                     const rowKey = `deposit-${entry.id}`;
                     const isExpanded = expandedEntryKey === rowKey;
+                    const depositMember = members.find(
+                      (member) =>
+                        member.id === entry.memberId ||
+                        (!entry.memberId && member.name === entry.memberName)
+                    );
+                    const depositWhatsappHref = buildDepositWhatsAppLink(
+                      {
+                        name: entry.memberName,
+                        whatsAppNumber: depositMember?.whatsAppNumber ?? "",
+                      },
+                      entry
+                    );
                     return (
                       <motion.li
                         key={entry.id}
@@ -925,6 +979,31 @@ export const BazarDepositLog = memo(function BazarDepositLog({
                                       <dd className="break-words">{entry.note || "No note"}</dd>
                                     </div>
                                   </dl>
+                                  {isAdmin ? (
+                                    depositWhatsappHref ? (
+                                      <a
+                                        href={depositWhatsappHref}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="clay-pill mt-3 inline-flex min-h-9 items-center gap-2 border border-brand-secondary/30 bg-kpi-sage px-3 text-sm font-medium text-brand-secondary transition hover:bg-kpi-sage/80"
+                                        aria-label={`Share deposit confirmation with ${entry.memberName} on WhatsApp`}
+                                      >
+                                        <MessageCircle className="h-4 w-4" />
+                                        WhatsApp · {entry.memberName}
+                                      </a>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled
+                                        title="No valid WhatsApp number saved"
+                                        className="clay-pill mt-3 inline-flex min-h-9 cursor-not-allowed items-center gap-2 border border-subtle bg-elevated px-3 text-sm font-medium text-muted"
+                                        aria-label={`No valid WhatsApp number saved for ${entry.memberName}`}
+                                      >
+                                        <MessageCircle className="h-4 w-4" />
+                                        WhatsApp unavailable
+                                      </button>
+                                    )
+                                  ) : null}
                                   {isAdmin && (
                                     <div className="mt-3 flex gap-2">
                                       <button

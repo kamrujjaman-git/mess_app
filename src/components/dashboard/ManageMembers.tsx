@@ -414,18 +414,34 @@ export function ManageMembers({
                             Admin
                           </span>
                         ) : null}
-                        {member.whatsAppNumber && (
-                          <a
-                            href={buildWhatsAppLink(member, 0)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="clay-pill flex-shrink-0 inline-flex h-9 w-9 items-center justify-center border border-brand-secondary/30 bg-kpi-sage text-brand-secondary transition hover:bg-kpi-sage/80"
-                            aria-label={`Open WhatsApp for ${member.name}`}
-                            title={`Open WhatsApp for ${member.name}`}
-                          >
-                            <WhatsAppActionIcon />
-                          </a>
-                        )}
+                        {(() => {
+                          const href = buildWhatsAppLink(
+                            member,
+                            `Hello ${member.name.trim() || "Member"},\n\nMess App is here to help with your monthly mess updates.`
+                          );
+                          return href ? (
+                            <a
+                              href={href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="clay-pill flex-shrink-0 inline-flex h-9 w-9 items-center justify-center border border-brand-secondary/30 bg-kpi-sage text-brand-secondary transition hover:bg-kpi-sage/80"
+                              aria-label={`Open WhatsApp for ${member.name}`}
+                              title={`Open WhatsApp for ${member.name}`}
+                            >
+                              <WhatsAppActionIcon />
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              className="clay-pill flex-shrink-0 inline-flex h-9 w-9 cursor-not-allowed items-center justify-center border border-subtle bg-elevated text-muted"
+                              aria-label={`No valid WhatsApp number saved for ${member.name}`}
+                              title="No valid WhatsApp number saved"
+                            >
+                              <WhatsAppActionIcon />
+                            </button>
+                          );
+                        })()}
                       </div>
                       {member.email && (
                         <p className="mt-0.5 truncate text-sm text-muted">

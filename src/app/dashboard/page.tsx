@@ -24,6 +24,7 @@ import { LogCardSkeleton, MealSheetSkeleton, SummaryCardSkeleton } from "@/compo
 import {
   calculateMessStats,
   formatMonthKey,
+  formatMonthLabel,
   type DailyMealRecord,
   type MemberMeals,
   type Member,
@@ -53,31 +54,104 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+interface EmailNotificationPayload {
+  type: "bazar" | "deposit";
+  recipientName: string;
+  amount: number;
+  date: string;
+  category: string;
+  items: string;
+  note: string;
+  recordedBy: string;
+  monthLabel: string;
+  shareAmount?: number;
+  summary?: {
+    meals: number;
+    totalCost: number;
+    deposited: number;
+    balance: number;
+  };
+}
+
+function formatNotificationDate(date: string): string {
+  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
+    ? new Date(`${date}T00:00:00`)
+    : new Date(date);
+  return Number.isNaN(parsedDate.getTime())
+    ? date
+    : parsedDate.toLocaleDateString("en-BD", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      });
+}
+
 async function notifyByEmail(
   user: { getIdToken: () => Promise<string> } | null,
-  emails: string[],
-  subject: string,
-  html: string
+  recipients: Member[],
+  createPayload: (member: Member) => EmailNotificationPayload
 ): Promise<void> {
-  const recipients = [...new Set(emails.map((email) => email.trim()).filter((email) => email.includes("@")))];
-  if (!user || recipients.length === 0) return;
+  const validRecipients = recipients.filter(
+    (member) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(member.email.trim())
+  );
+  if (validRecipients.length === 0) {
+    if (recipients.length > 0) {
+      toast.error("Entry saved, but no selected recipient has a valid email address.");
+    }
+    return;
+  }
+  if (!user) {
+    toast.error("Entry saved, but email notifications could not be authenticated.");
+    return;
+  }
 
   try {
     const idToken = await user.getIdToken();
-    const response = await fetch("/api/send-email", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${idToken}`,
-        "X-Idempotency-Key": createIdempotencyKey(),
-      },
-      body: JSON.stringify({ emails: recipients, subject, html }),
-    });
-    if (!response.ok) {
-      console.error("Background email notification failed with status:", response.status);
+    const results = await Promise.allSettled(validRecipients.map(async (member) => {
+      const response = await fetch("/api/send-email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+          "X-Idempotency-Key": createIdempotencyKey(),
+        },
+        body: JSON.stringify({
+          email: member.email.trim(),
+          notification: createPayload(member),
+        }),
+      });
+      let responseBody: unknown;
+      try {
+        responseBody = await response.json();
+      } catch {
+        throw new Error("Email service returned an invalid response.");
+      }
+      if (
+        !response.ok ||
+        !isRecord(responseBody) ||
+        responseBody.ok !== true ||
+        responseBody.skipped === true ||
+        responseBody.sent !== 1
+      ) {
+        throw new Error(
+          isRecord(responseBody) && typeof responseBody.error === "string"
+            ? responseBody.error
+            : "Email delivery failed."
+        );
+      }
+    }));
+    const failedRecipients = results.flatMap((result, index) =>
+      result.status === "rejected" ? [validRecipients[index].name] : []
+    );
+    if (failedRecipients.length > 0) {
+      console.error("Background email notifications failed for:", failedRecipients);
+      toast.error(
+        `Entry saved, but email delivery failed for ${failedRecipients.join(", ")}.`
+      );
     }
   } catch (error) {
     console.error("Background email notification failed:", error);
+    toast.error("Entry saved, but email notifications could not be delivered.");
   }
 }
 
@@ -295,6 +369,18 @@ function DashboardContent() {
   }, [monthKey, user, hasAccess, sessionLoading]);
 
   const currentDataError = dataError?.monthKey === monthKey ? dataError.message : null;
+  const stats = useMemo(
+    () => monthData
+      ? calculateMessStats(
+        monthData.dailyMeals,
+        monthData.bazar,
+        monthData.deposits,
+        monthData.bills,
+        monthData.members
+      )
+      : null,
+    [monthData]
+  );
 
   const handleOptimisticMealToggle = useCallback(
     (date: string, memberId: string, mealType: keyof MemberMeals, nextStatus: boolean) => {
@@ -429,17 +515,21 @@ function DashboardContent() {
         { date, amount, description, buyerIds },
         user?.email || "System"
       );
-      const buyerNames = buyerIds
-        .map((id) => members.find((member) => member.id === id)?.name ?? id)
-        .join(", ");
-      notifyByEmail(
-        user,
-        buyerIds
-          .map((id) => members.find((member) => member.id === id)?.email ?? "")
-          .filter(Boolean),
-        `Bazar update for ${date}`,
-        `<p>Bazar entry added for ${date}: ৳${amount}. Buyers: ${buyerNames}.${description ? ` Description: ${description}` : ""}</p>`
-      );
+      const buyers = buyerIds
+        .map((id) => members.find((member) => member.id === id))
+        .filter((member): member is Member => Boolean(member));
+      void notifyByEmail(user, buyers, (buyer) => ({
+        type: "bazar",
+        recipientName: buyer.name,
+        amount,
+        ...(buyerIds.length > 1 ? { shareAmount: amount / buyerIds.length } : {}),
+        date: formatNotificationDate(date),
+        category: "Bazar",
+        items: description.trim() || "Bazar expense",
+        note: "",
+        recordedBy: user?.displayName || user?.email || "Mess administrator",
+        monthLabel: formatMonthLabel(date.slice(0, 7)),
+      }));
     },
     [members, monthKey, user]
   );
@@ -453,17 +543,21 @@ function DashboardContent() {
         user?.email || "System"
       );
       const buyerIds = entry.buyerIds ?? (entry.buyerId ? [entry.buyerId] : []);
-      const buyerNames = buyerIds
-        .map((buyerId) => members.find((member) => member.id === buyerId)?.name ?? buyerId)
-        .join(", ");
-      notifyByEmail(
-        user,
-        buyerIds
-          .map((buyerId) => members.find((member) => member.id === buyerId)?.email ?? "")
-          .filter(Boolean),
-        `Bazar update for ${entry.date}`,
-        `<p>Bazar entry updated for ${entry.date}: ৳${entry.amount}. Buyers: ${buyerNames}.${entry.description ? ` Description: ${entry.description}` : ""}</p>`
-      );
+      const buyers = buyerIds
+        .map((buyerId) => members.find((member) => member.id === buyerId))
+        .filter((member): member is Member => Boolean(member));
+      void notifyByEmail(user, buyers, (buyer) => ({
+        type: "bazar",
+        recipientName: buyer.name,
+        amount: entry.amount,
+        ...(buyerIds.length > 1 ? { shareAmount: entry.amount / buyerIds.length } : {}),
+        date: formatNotificationDate(entry.date),
+        category: "Bazar",
+        items: entry.description.trim() || "Bazar expense",
+        note: "",
+        recordedBy: user?.displayName || user?.email || "Mess administrator",
+        monthLabel: formatMonthLabel(entry.date.slice(0, 7)),
+      }));
     },
     [members, monthKey, user]
   );
@@ -487,14 +581,33 @@ function DashboardContent() {
         },
         user?.email || "System"
       );
-      notifyByEmail(
-        user,
-        [members.find((member) => member.id === memberId)?.email ?? ""],
-        `Deposit received on ${date}`,
-        `<p>Deposit received by ${memberName}: ৳${amount} on ${date}.${note ? ` Note: ${note}` : ""}</p>`
-      );
+      const recipient = members.find((member) => member.id === memberId);
+      void notifyByEmail(user, recipient ? [recipient] : [], () => {
+        const summary = stats?.members.find((member) => member.id === memberId);
+        return {
+          type: "deposit",
+          recipientName: memberName,
+          amount,
+          date: formatNotificationDate(date),
+          category: "Deposit",
+          items: "",
+          note: note.trim(),
+          recordedBy: user?.displayName || user?.email || "Mess administrator",
+          monthLabel: formatMonthLabel(date.slice(0, 7)),
+          ...(summary
+            ? {
+                summary: {
+                  meals: summary.totalMeals,
+                  totalCost: summary.mealCost,
+                  deposited: summary.totalDeposited + amount,
+                  balance: summary.finalBalance + amount,
+                },
+              }
+            : {}),
+        };
+      });
     },
-    [members, monthKey, user]
+    [members, monthKey, stats, user]
   );
 
   const handleEditDeposit = useCallback(
@@ -514,15 +627,21 @@ function DashboardContent() {
         entry,
         user?.email || "System"
       );
-      notifyByEmail(
-        user,
-        [members.find((member) =>
+      const recipient = members.find((member) =>
           member.id === entry.memberId ||
           (!entry.memberId && member.name === entry.memberName)
-        )?.email ?? ""],
-        `Deposit updated on ${entry.date}`,
-        `<p>Deposit updated for ${entry.memberName}: ৳${entry.amount} on ${entry.date}.${entry.note ? ` Note: ${entry.note}` : ""}</p>`
-      );
+        );
+      void notifyByEmail(user, recipient ? [recipient] : [], () => ({
+        type: "deposit",
+        recipientName: entry.memberName,
+        amount: entry.amount,
+        date: formatNotificationDate(entry.date),
+        category: "Deposit",
+        items: "",
+        note: entry.note.trim(),
+        recordedBy: user?.displayName || user?.email || "Mess administrator",
+        monthLabel: formatMonthLabel(entry.date.slice(0, 7)),
+      }));
     },
     [members, monthKey, user]
   );
@@ -613,18 +732,6 @@ function DashboardContent() {
 
   const memberDisplayName = currentMember?.name?.trim() || user?.displayName?.trim() || "Member";
 
-  const stats = useMemo(
-    () => monthData
-      ? calculateMessStats(
-        monthData.dailyMeals,
-        monthData.bazar,
-        monthData.deposits,
-        monthData.bills,
-        monthData.members
-      )
-      : null,
-    [monthData]
-  );
   const summaryMemberProfiles = useMemo(
     () => (monthData?.members ?? []).map((member) => ({
       ...member,

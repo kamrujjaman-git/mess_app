@@ -176,22 +176,106 @@ export function getActiveMembers(members: Member[]): Member[] {
 }
 
 export function normalizeWhatsAppNumber(value: string): string {
-  const digits = value.replace(/\D/g, "");
+  const rawDigits = value.replace(/\D/g, "");
+  const digits = rawDigits.startsWith("00") ? rawDigits.slice(2) : rawDigits;
   if (!digits) return "";
-  if (digits.startsWith("880")) return digits;
-  if (digits.startsWith("0")) return `880${digits.slice(1)}`;
+
+  if (/^01\d{9}$/.test(digits)) return `880${digits.slice(1)}`;
+  if (/^8801\d{9}$/.test(digits)) return digits;
+  if (/^88001\d{9}$/.test(digits)) return `880${digits.slice(4)}`;
+  if (digits.startsWith("880")) return "";
+  if (digits.startsWith("0") || digits.length < 8 || digits.length > 15) return "";
   return digits;
 }
 
 export function buildWhatsAppLink(
   member: Pick<Member, "name" | "whatsAppNumber">,
-  balanceAmount: number
+  message: string
 ): string {
   const normalizedNumber = normalizeWhatsAppNumber(member.whatsAppNumber ?? "");
   if (!normalizedNumber) return "";
-  const safeName = member.name.trim() || "Member";
-  const message = `হ্যালো ${safeName}, এই মাসের আপনার বর্তমান মেস ব্যালেন্স ${Math.round(balanceAmount)} টাকা। অনুগ্রহ করে ড্যাশবোর্ড দেখুন।`;
   return `https://wa.me/${normalizedNumber}?text=${encodeURIComponent(message)}`;
+}
+
+function formatNotificationDate(date: string): string {
+  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
+    ? new Date(`${date}T00:00:00`)
+    : new Date(date);
+  return Number.isNaN(parsedDate.getTime())
+    ? date
+    : parsedDate.toLocaleDateString("en-BD", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      });
+}
+
+export function buildBazarWhatsAppLink(
+  member: Pick<Member, "name" | "whatsAppNumber">,
+  entry: {
+    amount: number;
+    date: string;
+    description: string;
+    buyerCount: number;
+  }
+): string {
+  const name = member.name.trim() || "Member";
+  const month = formatMonthLabel(entry.date.slice(0, 7));
+  const lines = [
+    `Hello ${name},`,
+    "",
+    `Bazar receipt for ${month}`,
+    `Date: ${formatNotificationDate(entry.date)}`,
+    `Total bazar amount: ৳${formatCurrency(entry.amount)}`,
+  ];
+  if (entry.buyerCount > 1) {
+    lines.push(`Your share: ৳${formatCurrency(entry.amount / entry.buyerCount)}`);
+  }
+  lines.push(`Items: ${entry.description.trim() || "Bazar expense"}`, "", "Mess App");
+  return buildWhatsAppLink(member, lines.join("\n"));
+}
+
+export function buildDepositWhatsAppLink(
+  member: Pick<Member, "name" | "whatsAppNumber">,
+  entry: { amount: number; date: string; note: string }
+): string {
+  const name = member.name.trim() || "Member";
+  const lines = [
+    `Hello ${name},`,
+    "",
+    "Deposit confirmation",
+    `Amount deposited: ৳${formatCurrency(entry.amount)}`,
+    `Date: ${formatNotificationDate(entry.date)}`,
+  ];
+  if (entry.note.trim()) lines.push(`Note: ${entry.note.trim()}`);
+  lines.push("", "Mess App");
+  return buildWhatsAppLink(member, lines.join("\n"));
+}
+
+export function buildMonthlySummaryWhatsAppLink(
+  member: Pick<
+    MemberSummary,
+    "name" | "whatsAppNumber" | "totalMeals" | "mealCost" | "totalDeposited" | "finalBalance"
+  >,
+  monthKey: string
+): string {
+  const balance = member.finalBalance > 0
+    ? `Credit: ৳${formatCurrency(member.finalBalance)}`
+    : member.finalBalance < 0
+      ? `Due: ৳${formatCurrency(Math.abs(member.finalBalance))}`
+      : "Balance: Settled";
+  const message = [
+    `Hello ${member.name.trim() || "Member"},`,
+    "",
+    `Monthly settlement summary — ${formatMonthLabel(monthKey)}`,
+    `Meals: ${member.totalMeals}`,
+    `Total cost: ৳${formatCurrency(member.mealCost)}`,
+    `Deposited: ৳${formatCurrency(member.totalDeposited)}`,
+    balance,
+    "",
+    "Mess App",
+  ].join("\n");
+  return buildWhatsAppLink(member, message);
 }
 
 export function getAllowedMemberEmails(members: Member[]): string[] {
