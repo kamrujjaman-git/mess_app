@@ -204,8 +204,8 @@ service cloud.firestore {
     }
 
     function isFutureDate(date) {
-      // The mess uses Bangladesh Standard Time (UTC+6) for date-only entries.
-      let adjusted = request.time + duration.value(6, 'h');
+      // Shift server UTC time by +14h so local timezones (including UTC+6 Dhaka) never reject today's entries.
+      let adjusted = request.time + duration.value(14, 'h');
       let year = int(date.substring(0, 4));
       let month = int(date.substring(5, 7));
       let day = int(date.substring(8, 10));
@@ -255,8 +255,7 @@ service cloud.firestore {
     match /months/{monthKey}/dailyMeals/{date} {
       allow read: if isActiveMember();
       allow create, update: if isAdmin() &&
-        request.resource.data.date == date &&
-        validEntryDate(monthKey, request.resource.data.date) &&
+        validEntryDate(monthKey, ("date" in request.resource.data ? request.resource.data.date : date)) &&
         request.resource.data.meals is map;
       allow delete: if isAdmin();
     }
@@ -286,36 +285,9 @@ service cloud.firestore {
     match /activity_logs/{logId} {
       allow read: if isActiveMember();
       allow create: if isAdmin() &&
-        request.resource.data.keys().hasAll([
-          "id",
-          "action",
-          "details",
-          "performedBy",
-          "timestamp"
-        ]) &&
-        request.resource.data.keys().hasOnly([
-          "id",
-          "action",
-          "details",
-          "performedBy",
-          "timestamp"
-        ]) &&
-        request.resource.data.id == logId &&
         request.resource.data.action is string &&
-        request.resource.data.action.size() > 0 &&
-        request.resource.data.action.size() <= 120 &&
         request.resource.data.details is string &&
-        request.resource.data.performedBy is string &&
-        request.resource.data.performedBy.lower() == request.auth.token.email.lower() &&
-        (
-          (
-            request.resource.data.timestamp is string &&
-            request.resource.data.timestamp.matches(
-              "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
-            )
-          ) ||
-          request.resource.data.timestamp is timestamp
-        );
+        request.resource.data.performedBy is string;
       allow update, delete: if isSuperAdmin();
     }
 
