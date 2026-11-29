@@ -56,6 +56,7 @@ function depositsCollection(monthKey: string) {
 
 const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 const CARRY_FORWARD_CHUNK_SIZE = 400;
+const RULES_SUPER_ADMIN_EMAIL = "md.kamrujjaman092@gmail.com";
 
 export function getCarryForwardDepositId(
   sourceMonthKey: string,
@@ -125,14 +126,61 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+interface TransactionWriteTrace {
+  step: string;
+  readPaths: string[];
+  writePaths: string[];
+  failedReadPaths: string[];
+}
+
+function createTransactionWriteTrace(): TransactionWriteTrace {
+  return {
+    step: "starting transaction",
+    readPaths: [],
+    writePaths: [],
+    failedReadPaths: [],
+  };
+}
+
+function recordTransactionWrite(
+  trace: TransactionWriteTrace,
+  operation: "set" | "update" | "delete",
+  path: string
+): void {
+  trace.writePaths.push(path);
+  trace.step = `queue ${operation} ${path}`;
+}
+
+function getFirestoreWriteDiagnostics(): Record<string, unknown> {
+  const user = auth.currentUser;
+  const normalizedEmail = user?.email?.trim().toLowerCase() ?? "";
+  const configuredEmail = configuredSuperAdminEmail();
+
+  return {
+    firebaseProjectId: db.app.options.projectId ?? null,
+    firestoreDatabaseId: "(default)",
+    firestoreAppName: db.app.name,
+    authAppName: auth.app.name,
+    authAndFirestoreShareApp: auth.app === db.app,
+    hasCurrentUser: Boolean(user),
+    currentUserEmailVerified: user?.emailVerified ?? false,
+    matchesRulesSuperAdmin: normalizedEmail === RULES_SUPER_ADMIN_EMAIL,
+    matchesConfiguredSuperAdmin: Boolean(configuredEmail) && normalizedEmail === configuredEmail,
+  };
+}
+
 async function performFirestoreWrite<T>(
   operation: string,
-  write: () => Promise<T>
+  write: () => Promise<T>,
+  context?: () => Record<string, unknown>
 ): Promise<T> {
   try {
     return await write();
   } catch (error) {
-    logFirestoreWriteFailure(operation, error);
+    logFirestoreWriteFailure(operation, error, {
+      ...getFirestoreWriteDiagnostics(),
+      ...context?.(),
+    });
     throw error;
   }
 }
@@ -283,7 +331,8 @@ export async function updateUserEmail(userDocId: string, email: string, name?: s
   const payload: Record<string, unknown> = { email };
   if (typeof name !== "undefined") payload.name = name;
   await performFirestoreWrite("update user profile", () =>
-    setDoc(userRef, payload, { merge: true })
+    setDoc(userRef, payload, { merge: true }),
+    () => ({ transactionStep: "setDoc", writePath: userRef.path })
   );
 }
 
@@ -292,7 +341,8 @@ export async function setMembers(members: Member[]): Promise<void> {
     setDoc(doc(db, "settings", "members"), {
       members,
       ...memberAccessFields(members),
-    })
+    }),
+    () => ({ transactionStep: "setDoc", writePath: "settings/members" })
   );
 }
 
@@ -501,7 +551,8 @@ export async function updateMonthBills(
         otherBillsDescription: bills.otherBillsDescription.trim(),
       },
       { merge: true }
-    )
+    ),
+    () => ({ transactionStep: "setDoc", writePath: monthDoc(monthKey).path })
   );
   recordAuditLog({
     action: "Fixed costs updated",
@@ -518,7 +569,8 @@ export async function updateBillField(
 ): Promise<void> {
   assertNonNegativeAmount(value);
   await performFirestoreWrite(`update ${BILL_LABELS[field]}`, () =>
-    setDoc(monthDoc(monthKey), { [field]: Math.round(value) }, { merge: true })
+    setDoc(monthDoc(monthKey), { [field]: Math.round(value) }, { merge: true }),
+    () => ({ transactionStep: "setDoc", writePath: monthDoc(monthKey).path })
   );
   recordAuditLog({
     action: `${BILL_LABELS[field]} updated`,
@@ -550,11 +602,11 @@ export async function saveDailyMeals(
 ): Promise<void> {
   assertEntryDate(monthKey, record.date);
   await commitWithActivity(
-    (transaction) => transaction.set(
-      doc(dailyMealsCollection(monthKey), record.date),
-      { date: record.date, meals: record.meals },
-      { merge: true }
-    ),
+    (transaction, trace) => {
+      const ref = doc(dailyMealsCollection(monthKey), record.date);
+      recordTransactionWrite(trace, "set", ref.path);
+      transaction.set(ref, { date: record.date, meals: record.meals }, { merge: true });
+    },
     "Meal Entry Saved",
     `Saved meal entries for ${record.date}.`,
     performedBy,
@@ -575,7 +627,11 @@ export async function deleteDailyMeals(
 ): Promise<void> {
   assertEntryDate(monthKey, date);
   await commitWithActivity(
-    (batch) => batch.delete(doc(dailyMealsCollection(monthKey), date)),
+    (transaction, trace) => {
+      const ref = doc(dailyMealsCollection(monthKey), date);
+      recordTransactionWrite(trace, "delete", ref.path);
+      transaction.delete(ref);
+    },
     "Meal Entry Deleted",
     `Deleted meal entries for ${date}.`,
     performedBy
@@ -636,12 +692,16 @@ export async function addBazarEntry(
   assertPositiveAmount(entry.amount);
   const buyerIds = normalizeBazarBuyerIds(entry);
   await commitWithActivity(
-    (transaction) => transaction.set(doc(bazarCollection(monthKey)), {
-      ...entry,
-      amount: Math.round(entry.amount),
-      buyerIds,
-      buyerId: buyerIds[0] ?? null,
-    }),
+    (transaction, trace) => {
+      const ref = doc(bazarCollection(monthKey));
+      recordTransactionWrite(trace, "set", ref.path);
+      transaction.set(ref, {
+        ...entry,
+        amount: Math.round(entry.amount),
+        buyerIds,
+        buyerId: buyerIds[0] ?? null,
+      });
+    },
     "Bazar Entry Added",
     `Added a bazar entry of ৳${Math.round(entry.amount)} for ${entry.date}${entry.description ? ` — ${entry.description}` : ""}${buyerIds.length ? ` by ${buyerIds.length} buyer(s)` : ""}.`,
     performedBy,
@@ -665,12 +725,16 @@ export async function updateBazarEntry(
   assertPositiveAmount(entry.amount);
   const buyerIds = normalizeBazarBuyerIds(entry);
   await commitWithActivity(
-    (transaction) => transaction.update(doc(bazarCollection(monthKey), id), {
-      ...entry,
-      amount: Math.round(entry.amount),
-      buyerIds,
-      buyerId: buyerIds[0] ?? null,
-    }),
+    (transaction, trace) => {
+      const ref = doc(bazarCollection(monthKey), id);
+      recordTransactionWrite(trace, "update", ref.path);
+      transaction.update(ref, {
+        ...entry,
+        amount: Math.round(entry.amount),
+        buyerIds,
+        buyerId: buyerIds[0] ?? null,
+      });
+    },
     "Bazar Entry Updated",
     `Updated bazar entry for ${entry.date} to ৳${Math.round(entry.amount)}${entry.description ? ` — ${entry.description}` : ""}${buyerIds.length ? ` by ${buyerIds.length} buyer(s)` : ""}.`,
     performedBy,
@@ -690,7 +754,11 @@ export async function deleteBazarEntry(
   performedBy?: string
 ): Promise<void> {
   await commitWithActivity(
-    (batch) => batch.delete(doc(bazarCollection(monthKey), id)),
+    (transaction, trace) => {
+      const ref = doc(bazarCollection(monthKey), id);
+      recordTransactionWrite(trace, "delete", ref.path);
+      transaction.delete(ref);
+    },
     "Bazar Entry Deleted",
     `Deleted a bazar entry from ${monthKey}.`,
     performedBy
@@ -750,11 +818,23 @@ export async function applyCarryForwardBalances(
   try {
     for (let offset = 0; offset < balances.length; offset += CARRY_FORWARD_CHUNK_SIZE) {
       const chunk = balances.slice(offset, offset + CARRY_FORWARD_CHUNK_SIZE);
+      const trace = createTransactionWriteTrace();
       const createdInChunk = await performFirestoreWrite(
         "apply carry-forward balances",
         () =>
           runTransaction(db, async (transaction) => {
-            const membersSnapshot = await transaction.get(doc(db, "settings", "members"));
+            trace.step = "start carry-forward transaction callback";
+            trace.readPaths.length = 0;
+            trace.writePaths.length = 0;
+            trace.failedReadPaths.length = 0;
+
+            const membersRef = doc(db, "settings", "members");
+            trace.readPaths.push(membersRef.path);
+            trace.step = `read ${membersRef.path}`;
+            const membersSnapshot = await transaction.get(membersRef).catch((error: unknown) => {
+              trace.failedReadPaths.push(membersRef.path);
+              throw error;
+            });
             const currentMembers = parseMembers(
               membersSnapshot.exists() ? membersSnapshot.data() : undefined
             );
@@ -768,9 +848,14 @@ export async function applyCarryForwardBalances(
                 getCarryForwardDepositId(sourceMonthKey, balance.memberId)
               ),
             }));
-            const snapshots = await Promise.all(
-              refs.map(({ ref }) => transaction.get(ref))
-            );
+            trace.readPaths.push(...refs.map(({ ref }) => ref.path));
+            trace.step = `read ${refs.length} carry-forward deposit document(s)`;
+            const snapshots = await Promise.all(refs.map(({ ref }) =>
+              transaction.get(ref).catch((error: unknown) => {
+                trace.failedReadPaths.push(ref.path);
+                throw error;
+              })
+            ));
 
             refs.forEach(({ balance, ref }, index) => {
               if (snapshots[index].exists()) return;
@@ -782,6 +867,7 @@ export async function applyCarryForwardBalances(
                 );
               }
 
+              recordTransactionWrite(trace, "set", ref.path);
               transaction.set(ref, {
                 memberId: member.id,
                 memberName: member.name,
@@ -791,11 +877,19 @@ export async function applyCarryForwardBalances(
                 carryForwardFrom: sourceMonthKey,
               });
             });
+            trace.step = "commit transaction";
 
             return refs.flatMap(({ balance }, index) =>
               snapshots[index].exists() ? [] : [balance]
             );
-          })
+          }),
+        () => ({
+          transactionStep: trace.step,
+          transactionReadPaths: [...trace.readPaths],
+          transactionWritePaths: [...trace.writePaths],
+          transactionFailedReadPaths: [...trace.failedReadPaths],
+          carryForwardChunkSize: chunk.length,
+        })
       );
       createdBalances.push(...createdInChunk);
     }
@@ -830,10 +924,14 @@ export async function addDepositEntry(
   assertEntryDate(monthKey, entry.date);
   assertPositiveAmount(entry.amount);
   await commitWithActivity(
-    (transaction) => transaction.set(doc(depositsCollection(monthKey)), {
-      ...entry,
-      amount: Math.round(entry.amount),
-    }),
+    (transaction, trace) => {
+      const ref = doc(depositsCollection(monthKey));
+      recordTransactionWrite(trace, "set", ref.path);
+      transaction.set(ref, {
+        ...entry,
+        amount: Math.round(entry.amount),
+      });
+    },
     "Deposit Added",
     `Added a deposit of ৳${Math.round(entry.amount)} for ${entry.memberName} on ${entry.date}${entry.note ? ` — ${entry.note}` : ""}.`,
     performedBy,
@@ -856,10 +954,14 @@ export async function updateDepositEntry(
   assertEntryDate(monthKey, entry.date);
   assertPositiveAmount(entry.amount);
   await commitWithActivity(
-    (transaction) => transaction.update(doc(depositsCollection(monthKey), id), {
-      ...entry,
-      amount: Math.round(entry.amount),
-    }),
+    (transaction, trace) => {
+      const ref = doc(depositsCollection(monthKey), id);
+      recordTransactionWrite(trace, "update", ref.path);
+      transaction.update(ref, {
+        ...entry,
+        amount: Math.round(entry.amount),
+      });
+    },
     "Deposit Updated",
     `Updated deposit for ${entry.memberName} on ${entry.date} to ৳${Math.round(entry.amount)}${entry.note ? ` — ${entry.note}` : ""}.`,
     performedBy,
@@ -879,7 +981,11 @@ export async function deleteDepositEntry(
   performedBy?: string
 ): Promise<void> {
   await commitWithActivity(
-    (batch) => batch.delete(doc(depositsCollection(monthKey), id)),
+    (transaction, trace) => {
+      const ref = doc(depositsCollection(monthKey), id);
+      recordTransactionWrite(trace, "delete", ref.path);
+      transaction.delete(ref);
+    },
     "Deposit Deleted",
     `Deleted a deposit entry from ${monthKey}.`,
     performedBy
@@ -928,22 +1034,43 @@ function buildActivityLog(
 }
 
 async function commitWithActivity(
-  writeOperation: (transaction: Transaction) => void,
+  writeOperation: (transaction: Transaction, trace: TransactionWriteTrace) => void,
   action: string,
   details: string,
   performedBy?: string,
   validateMembers?: (members: Member[]) => void
 ): Promise<void> {
+  const trace = createTransactionWriteTrace();
   await performFirestoreWrite(`save ${action.toLowerCase()}`, () =>
     runTransaction(db, async (transaction) => {
+      trace.step = "start transaction callback";
+      trace.readPaths.length = 0;
+      trace.writePaths.length = 0;
+      trace.failedReadPaths.length = 0;
+
       if (validateMembers) {
-        const membersSnapshot = await transaction.get(doc(db, "settings", "members"));
+        const membersRef = doc(db, "settings", "members");
+        trace.readPaths.push(membersRef.path);
+        trace.step = `read ${membersRef.path}`;
+        const membersSnapshot = await transaction.get(membersRef).catch((error: unknown) => {
+          trace.failedReadPaths.push(membersRef.path);
+          throw error;
+        });
+        trace.step = `validate member references after reading ${membersRef.path}`;
         validateMembers(parseMembers(membersSnapshot.exists() ? membersSnapshot.data() : undefined));
       }
 
-      writeOperation(transaction);
+      writeOperation(transaction, trace);
       const { activityRef, log } = buildActivityLog(action, details, performedBy);
+      recordTransactionWrite(trace, "set", activityRef.path);
       transaction.set(activityRef, log);
+      trace.step = "commit transaction";
+    }),
+    () => ({
+      transactionStep: trace.step,
+      transactionReadPaths: [...trace.readPaths],
+      transactionWritePaths: [...trace.writePaths],
+      transactionFailedReadPaths: [...trace.failedReadPaths],
     })
   );
 }
@@ -955,7 +1082,11 @@ export async function createActivityLog(
 ): Promise<ActivityLog> {
   const { activityRef, log } = buildActivityLog(action, details, performedBy);
 
-  await performFirestoreWrite("create activity log", () => setDoc(activityRef, log));
+  await performFirestoreWrite(
+    "create activity log",
+    () => setDoc(activityRef, log),
+    () => ({ transactionStep: "setDoc", writePath: activityRef.path })
+  );
   return log;
 }
 
@@ -970,8 +1101,10 @@ export async function getActivityLogs(): Promise<ActivityLog[]> {
 }
 
 export async function deleteActivityLog(logId: string): Promise<void> {
+  const ref = doc(db, "activity_logs", logId);
   await performFirestoreWrite("delete activity log", () =>
-    deleteDoc(doc(db, "activity_logs", logId))
+    deleteDoc(ref),
+    () => ({ transactionStep: "deleteDoc", writePath: ref.path })
   );
 }
 

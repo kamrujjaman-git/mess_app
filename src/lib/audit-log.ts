@@ -1,4 +1,4 @@
-import { addDoc, collection, serverTimestamp } from "firebase/firestore";
+import { collection, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 import { AUDIT_CATEGORIES, type AuditLogInput } from "@/lib/audit-log-types";
 
@@ -7,7 +7,7 @@ export type { AuditCategory, AuditLogEntry, AuditLogInput } from "@/lib/audit-lo
 
 const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-function reportAuditFailure(error?: unknown): void {
+function reportAuditFailure(error?: unknown, path?: string): void {
   const code = error && typeof error === "object" && "code" in error &&
       typeof error.code === "string"
     ? error.code
@@ -22,7 +22,15 @@ function reportAuditFailure(error?: unknown): void {
       : error
         ? String(error)
         : "Audit event validation failed.";
-  console.error("[audit-log] Failed to persist an audit event.", { code, message });
+  console.error("[audit-log] Failed to persist an audit event.", {
+    path: path ?? null,
+    projectId: db.app.options.projectId ?? null,
+    databaseId: "(default)",
+    authAndFirestoreShareApp: auth.app === db.app,
+    hasCurrentUser: Boolean(auth.currentUser),
+    code,
+    message,
+  });
 }
 
 export function recordAuditLog(entry: AuditLogInput): void {
@@ -50,7 +58,8 @@ export function recordAuditLog(entry: AuditLogInput): void {
       return;
     }
 
-    void addDoc(collection(db, "audit_logs"), {
+    const auditRef = doc(collection(db, "audit_logs"));
+    void setDoc(auditRef, {
       action,
       category: entry.category,
       actorEmail,
@@ -58,7 +67,7 @@ export function recordAuditLog(entry: AuditLogInput): void {
       summary,
       monthKey: entry.monthKey,
       createdAt: serverTimestamp(),
-    }).catch(reportAuditFailure);
+    }).catch((error: unknown) => reportAuditFailure(error, auditRef.path));
   } catch (error) {
     reportAuditFailure(error);
   }

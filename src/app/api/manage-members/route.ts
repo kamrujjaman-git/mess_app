@@ -15,6 +15,12 @@ export const runtime = "nodejs";
 const MEMBER_MUTATION_RATE_LIMIT = 30;
 const MEMBER_MUTATION_RATE_WINDOW_MS = 15 * 60 * 1000;
 
+interface MemberMutationTrace {
+  step: string;
+  readPaths: string[];
+  writePaths: string[];
+}
+
 class MemberMutationError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -161,8 +167,10 @@ function parseMemberInput(value: unknown): Member {
 
 async function mutateMember(
   body: unknown,
-  callerEmail: string
+  callerEmail: string,
+  trace: MemberMutationTrace
 ): Promise<void> {
+  trace.step = "validate member mutation request";
   if (!isRecord(body)) {
     throw new MemberMutationError("A valid JSON request body is required.", 400);
   }
@@ -189,9 +197,15 @@ async function mutateMember(
     requestedStatus = body.status;
   }
 
+  trace.step = "initialize Admin Firestore";
   const firestore = getAdminFirestore();
   const membersRef = firestore.doc("settings/members");
   await firestore.runTransaction(async (transaction) => {
+    trace.step = "start Admin SDK transaction";
+    trace.readPaths.length = 0;
+    trace.writePaths.length = 0;
+    trace.readPaths.push(membersRef.path);
+    trace.step = `read ${membersRef.path}`;
     const snapshot = await transaction.get(membersRef);
     const settings = snapshot.data();
     const state = memberState(settings);
@@ -200,6 +214,7 @@ async function mutateMember(
       callerEmail === configuredSuperAdminEmail;
     const isActiveAdmin = state.activeEmails.includes(callerEmail) &&
       state.adminEmails.includes(callerEmail);
+    trace.step = "authorize member mutation";
     if (!isSuperAdmin && !isActiveAdmin) {
       throw new MemberMutationError("An active administrator session is required.", 403);
     }
@@ -249,6 +264,8 @@ async function mutateMember(
     const profileRefs = new Map<string, FirebaseFirestore.DocumentReference>();
     if (operation !== "add" && previousMember && nextMember) {
       const directProfileRef = firestore.doc(`users/${memberId}`);
+      trace.readPaths.push(directProfileRef.path);
+      trace.step = `read ${directProfileRef.path}`;
       const directProfileSnapshot = await transaction.get(directProfileRef);
       if (directProfileSnapshot.exists) {
         profileRefs.set(directProfileRef.path, directProfileRef);
@@ -260,6 +277,8 @@ async function mutateMember(
           .filter(Boolean)
           .flatMap((email) => [email, email.toLowerCase()])
       )];
+      trace.readPaths.push("users query by member email");
+      trace.step = "read users query by member email";
       const profileSnapshots = await Promise.all(
         emails.map((email) =>
           transaction.get(firestore.collection("users").where("email", "==", email))
@@ -280,6 +299,8 @@ async function mutateMember(
         .map((member) => normalizeEmail(member.email))
         .filter(Boolean),
     });
+    trace.writePaths.push(membersRef.path);
+    trace.step = `queue set ${membersRef.path}`;
     transaction.set(membersRef, {
       ...(settings ?? {}),
       members: nextState.members,
@@ -297,8 +318,11 @@ async function mutateMember(
         isBlocked: Boolean(nextMember!.isBlocked),
         isRemoved: Boolean(nextMember!.isRemoved),
       };
+      trace.writePaths.push(profileRef.path);
+      trace.step = `queue update ${profileRef.path}`;
       transaction.update(profileRef, profilePatch);
     }
+    trace.step = "commit Admin SDK transaction";
   });
 }
 
@@ -349,15 +373,32 @@ export async function POST(request: Request): Promise<Response> {
         return apiResponse({ ok: false, error: "A valid JSON request body is required." }, 400, "body-parsing");
       }
 
+      const trace: MemberMutationTrace = {
+        step: "begin member mutation",
+        readPaths: [],
+        writePaths: [],
+      };
       try {
-        await mutateMember(body, callerEmail);
+        await mutateMember(body, callerEmail, trace);
         return apiResponse({ ok: true }, 200, "complete");
       } catch (error) {
         if (error instanceof MemberMutationError) {
           return apiResponse({ ok: false, error: error.message }, error.status, "member-validation");
         }
         const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
-        console.error("Could not complete the member mutation.", { code });
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("Could not complete the member mutation.", {
+          code,
+          message,
+          step: trace.step,
+          readPaths: [...trace.readPaths],
+          writePaths: [...trace.writePaths],
+          adminSdkProjectId: process.env.FIREBASE_PROJECT_ID?.trim() ||
+            process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() ||
+            null,
+          callerMatchesConfiguredSuperAdmin:
+            callerEmail === normalizeEmail(process.env.NEXT_PUBLIC_ADMIN_EMAIL),
+        });
         return apiResponse(
           { ok: false, error: "The member change could not be completed. Refresh and try again." },
           500,

@@ -2,7 +2,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-export function logFirestoreWriteFailure(operation: string, error: unknown): void {
+export function logFirestoreWriteFailure(
+  operation: string,
+  error: unknown,
+  context: Record<string, unknown> = {}
+): void {
   const code = isRecord(error) && typeof error.code === "string"
     ? error.code
     : "unknown";
@@ -12,7 +16,7 @@ export function logFirestoreWriteFailure(operation: string, error: unknown): voi
       ? error.message
       : String(error);
 
-  console.error(`[firestore] ${operation} failed`, { code, message });
+  console.error(`[firestore] ${operation} failed`, { ...context, code, message });
 }
 
 export function getFirestoreWriteErrorMessage(
