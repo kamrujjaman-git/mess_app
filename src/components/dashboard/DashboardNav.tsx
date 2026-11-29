@@ -31,6 +31,7 @@ import { useToast } from "@/components/ui/ToastProvider";
 import { formatCurrency } from "@/lib/mess";
 import { DeleteConfirmationModal } from "@/components/ui/DeleteConfirmationModal";
 import { EditProfileModal } from "./EditProfileModal";
+import { getFirestoreWriteErrorMessage } from "@/lib/firestore-errors";
 
 interface DashboardNavProps {
   monthKey: string;
@@ -197,7 +198,7 @@ export function DashboardNav({
       } catch (deleteError) {
         console.error("Failed to delete activity log:", deleteError);
         setHiddenLogIds((previous) => previous.filter((id) => id !== logId));
-        error("Failed to delete notification.");
+        error(getFirestoreWriteErrorMessage(deleteError, "Failed to delete notification."));
       }
       pendingDeletes.current.delete(logId);
     }, 5000);

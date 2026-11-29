@@ -13,6 +13,7 @@ import { inputClass } from "./InlineActions";
 import { PremiumDatePicker } from "@/components/ui/PremiumDatePicker";
 import type { AdminSection } from "./Sidebar";
 import { DashboardSectionHeader } from "./DashboardSectionHeader";
+import { getFirestoreWriteErrorMessage } from "@/lib/firestore-errors";
 
 interface AdminPanelProps {
   members: Member[];
@@ -165,7 +166,7 @@ export function AdminPanel({
       toast.success("Daily meals saved successfully.");
     } catch (error) {
       console.error("Save meals failed:", error);
-      toast.error("Failed to save daily meals. Please try again.");
+      toast.error(getFirestoreWriteErrorMessage(error, "Failed to save daily meals. Please try again."));
     } finally {
       finishSubmission("meals");
     }
@@ -206,7 +207,7 @@ export function AdminPanel({
       toast.success("Bazar entry added successfully.");
     } catch (error) {
       console.error("Add bazar failed:", error);
-      toast.error("Failed to add bazar entry. Please try again.");
+      toast.error(getFirestoreWriteErrorMessage(error, "Failed to add bazar entry. Please try again."));
     } finally {
       finishSubmission("bazar");
     }
@@ -240,7 +241,7 @@ export function AdminPanel({
       toast.success("Deposit added successfully.");
     } catch (error) {
       console.error("Add deposit failed:", error);
-      toast.error("Failed to add deposit. Please try again.");
+      toast.error(getFirestoreWriteErrorMessage(error, "Failed to add deposit. Please try again."));
     } finally {
       finishSubmission("deposit");
     }
@@ -255,7 +256,7 @@ export function AdminPanel({
       toast.success("Bills saved successfully.");
     } catch (error) {
       console.error("Save bills failed:", error);
-      toast.error("Failed to save bills. Please try again.");
+      toast.error(getFirestoreWriteErrorMessage(error, "Failed to save bills. Please try again."));
     } finally {
       finishSubmission("bills");
     }

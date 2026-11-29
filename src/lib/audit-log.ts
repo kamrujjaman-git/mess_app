@@ -7,8 +7,22 @@ export type { AuditCategory, AuditLogEntry, AuditLogInput } from "@/lib/audit-lo
 
 const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-function reportAuditFailure(): void {
-  console.warn("[audit-log] Failed to persist an audit event.");
+function reportAuditFailure(error?: unknown): void {
+  const code = error && typeof error === "object" && "code" in error &&
+      typeof error.code === "string"
+    ? error.code
+    : error
+      ? "unknown"
+      : "invalid-payload";
+  const message = error instanceof Error
+    ? error.message
+    : error && typeof error === "object" && "message" in error &&
+        typeof error.message === "string"
+      ? error.message
+      : error
+        ? String(error)
+        : "Audit event validation failed.";
+  console.error("[audit-log] Failed to persist an audit event.", { code, message });
 }
 
 export function recordAuditLog(entry: AuditLogInput): void {
@@ -45,7 +59,7 @@ export function recordAuditLog(entry: AuditLogInput): void {
       monthKey: entry.monthKey,
       createdAt: serverTimestamp(),
     }).catch(reportAuditFailure);
-  } catch {
-    reportAuditFailure();
+  } catch (error) {
+    reportAuditFailure(error);
   }
 }

@@ -36,6 +36,7 @@ import {
   isDateOnOrBeforeToday,
 } from "./mess";
 import { recordAuditLog } from "./audit-log";
+import { logFirestoreWriteFailure } from "./firestore-errors";
 
 function monthDoc(monthKey: string) {
   return doc(db, "months", monthKey);
@@ -122,6 +123,18 @@ function memberAccessFields(members: Member[]) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function performFirestoreWrite<T>(
+  operation: string,
+  write: () => Promise<T>
+): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    logFirestoreWriteFailure(operation, error);
+    throw error;
+  }
 }
 
 async function postMemberMutation(payload: Record<string, unknown>): Promise<void> {
@@ -269,14 +282,18 @@ export async function updateUserEmail(userDocId: string, email: string, name?: s
   const userRef = doc(db, "users", userDocId);
   const payload: Record<string, unknown> = { email };
   if (typeof name !== "undefined") payload.name = name;
-  await setDoc(userRef, payload, { merge: true });
+  await performFirestoreWrite("update user profile", () =>
+    setDoc(userRef, payload, { merge: true })
+  );
 }
 
 export async function setMembers(members: Member[]): Promise<void> {
-  await setDoc(doc(db, "settings", "members"), {
-    members,
-    ...memberAccessFields(members),
-  });
+  await performFirestoreWrite("save member directory", () =>
+    setDoc(doc(db, "settings", "members"), {
+      members,
+      ...memberAccessFields(members),
+    })
+  );
 }
 
 export function subscribeToMembers(
@@ -474,15 +491,17 @@ export async function updateMonthBills(
   assertNonNegativeAmount(bills.houseRent);
   assertNonNegativeAmount(bills.buaBill);
   assertNonNegativeAmount(bills.otherBills);
-  await setDoc(
-    monthDoc(monthKey),
-    {
-      houseRent: Math.round(bills.houseRent),
-      buaBill: Math.round(bills.buaBill),
-      otherBills: Math.round(bills.otherBills),
-      otherBillsDescription: bills.otherBillsDescription.trim(),
-    },
-    { merge: true }
+  await performFirestoreWrite("update monthly fixed costs", () =>
+    setDoc(
+      monthDoc(monthKey),
+      {
+        houseRent: Math.round(bills.houseRent),
+        buaBill: Math.round(bills.buaBill),
+        otherBills: Math.round(bills.otherBills),
+        otherBillsDescription: bills.otherBillsDescription.trim(),
+      },
+      { merge: true }
+    )
   );
   recordAuditLog({
     action: "Fixed costs updated",
@@ -498,7 +517,9 @@ export async function updateBillField(
   value: number
 ): Promise<void> {
   assertNonNegativeAmount(value);
-  await setDoc(monthDoc(monthKey), { [field]: Math.round(value) }, { merge: true });
+  await performFirestoreWrite(`update ${BILL_LABELS[field]}`, () =>
+    setDoc(monthDoc(monthKey), { [field]: Math.round(value) }, { merge: true })
+  );
   recordAuditLog({
     action: `${BILL_LABELS[field]} updated`,
     category: "fixed_costs",
@@ -725,49 +746,53 @@ export async function applyCarryForwardBalances(
   try {
     for (let offset = 0; offset < balances.length; offset += CARRY_FORWARD_CHUNK_SIZE) {
       const chunk = balances.slice(offset, offset + CARRY_FORWARD_CHUNK_SIZE);
-      const createdInChunk = await runTransaction(db, async (transaction) => {
-        const membersSnapshot = await transaction.get(doc(db, "settings", "members"));
-        const currentMembers = parseMembers(
-          membersSnapshot.exists() ? membersSnapshot.data() : undefined
-        );
-        const activeMemberById = new Map(
-          getActiveMembers(currentMembers).map((member) => [member.id, member])
-        );
-        const refs = chunk.map((balance) => ({
-          balance,
-          ref: doc(
-            depositsCollection(targetMonthKey),
-            getCarryForwardDepositId(sourceMonthKey, balance.memberId)
-          ),
-        }));
-        const snapshots = await Promise.all(
-          refs.map(({ ref }) => transaction.get(ref))
-        );
-
-        refs.forEach(({ balance, ref }, index) => {
-          if (snapshots[index].exists()) return;
-
-          const member = activeMemberById.get(balance.memberId);
-          if (!member) {
-            throw new Error(
-              `${balance.memberName} is no longer an active member. Refresh the preview and try again.`
+      const createdInChunk = await performFirestoreWrite(
+        "apply carry-forward balances",
+        () =>
+          runTransaction(db, async (transaction) => {
+            const membersSnapshot = await transaction.get(doc(db, "settings", "members"));
+            const currentMembers = parseMembers(
+              membersSnapshot.exists() ? membersSnapshot.data() : undefined
             );
-          }
+            const activeMemberById = new Map(
+              getActiveMembers(currentMembers).map((member) => [member.id, member])
+            );
+            const refs = chunk.map((balance) => ({
+              balance,
+              ref: doc(
+                depositsCollection(targetMonthKey),
+                getCarryForwardDepositId(sourceMonthKey, balance.memberId)
+              ),
+            }));
+            const snapshots = await Promise.all(
+              refs.map(({ ref }) => transaction.get(ref))
+            );
 
-          transaction.set(ref, {
-            memberId: member.id,
-            memberName: member.name,
-            amount: balance.amount,
-            date: targetDate,
-            note: `Carry forward from ${sourceMonthLabel}`,
-            carryForwardFrom: sourceMonthKey,
-          });
-        });
+            refs.forEach(({ balance, ref }, index) => {
+              if (snapshots[index].exists()) return;
 
-        return refs.flatMap(({ balance }, index) =>
-          snapshots[index].exists() ? [] : [balance]
-        );
-      });
+              const member = activeMemberById.get(balance.memberId);
+              if (!member) {
+                throw new Error(
+                  `${balance.memberName} is no longer an active member. Refresh the preview and try again.`
+                );
+              }
+
+              transaction.set(ref, {
+                memberId: member.id,
+                memberName: member.name,
+                amount: balance.amount,
+                date: targetDate,
+                note: `Carry forward from ${sourceMonthLabel}`,
+                carryForwardFrom: sourceMonthKey,
+              });
+            });
+
+            return refs.flatMap(({ balance }, index) =>
+              snapshots[index].exists() ? [] : [balance]
+            );
+          })
+      );
       createdBalances.push(...createdInChunk);
     }
   } finally {
@@ -889,7 +914,7 @@ function buildActivityLog(
   const authenticatedAuthor = getActivityAuthor();
   const log: ActivityLog = {
     id: activityRef.id,
-    action: action.trim() || "Activity",
+    action: action.trim().slice(0, 120) || "Activity",
     details: details.trim() || "No details provided.",
     performedBy: authenticatedAuthor,
     timestamp: new Date().toISOString(),
@@ -905,16 +930,18 @@ async function commitWithActivity(
   performedBy?: string,
   validateMembers?: (members: Member[]) => void
 ): Promise<void> {
-  await runTransaction(db, async (transaction) => {
-    if (validateMembers) {
-      const membersSnapshot = await transaction.get(doc(db, "settings", "members"));
-      validateMembers(parseMembers(membersSnapshot.exists() ? membersSnapshot.data() : undefined));
-    }
+  await performFirestoreWrite(`save ${action.toLowerCase()}`, () =>
+    runTransaction(db, async (transaction) => {
+      if (validateMembers) {
+        const membersSnapshot = await transaction.get(doc(db, "settings", "members"));
+        validateMembers(parseMembers(membersSnapshot.exists() ? membersSnapshot.data() : undefined));
+      }
 
-    writeOperation(transaction);
-    const { activityRef, log } = buildActivityLog(action, details, performedBy);
-    transaction.set(activityRef, log);
-  });
+      writeOperation(transaction);
+      const { activityRef, log } = buildActivityLog(action, details, performedBy);
+      transaction.set(activityRef, log);
+    })
+  );
 }
 
 export async function createActivityLog(
@@ -924,7 +951,7 @@ export async function createActivityLog(
 ): Promise<ActivityLog> {
   const { activityRef, log } = buildActivityLog(action, details, performedBy);
 
-  await setDoc(activityRef, log);
+  await performFirestoreWrite("create activity log", () => setDoc(activityRef, log));
   return log;
 }
 
@@ -939,7 +966,9 @@ export async function getActivityLogs(): Promise<ActivityLog[]> {
 }
 
 export async function deleteActivityLog(logId: string): Promise<void> {
-  await deleteDoc(doc(db, "activity_logs", logId));
+  await performFirestoreWrite("delete activity log", () =>
+    deleteDoc(doc(db, "activity_logs", logId))
+  );
 }
 
 export function getMonthKeyFromTimestamp(timestamp: string): string | null {

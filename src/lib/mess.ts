@@ -464,9 +464,21 @@ export function previewCarryForwardBalances(
   });
 }
 
+function getBangladeshDateParts(date: Date): { year: string; month: string; day: string } {
+  const dateParts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const year = dateParts.find((part) => part.type === "year")?.value ?? "";
+  const month = dateParts.find((part) => part.type === "month")?.value ?? "";
+  const day = dateParts.find((part) => part.type === "day")?.value ?? "";
+  return { year, month, day };
+}
+
 export function formatMonthKey(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const { year, month } = getBangladeshDateParts(date);
   return `${year}-${month}`;
 }
 
@@ -519,10 +531,7 @@ export function formatMonthLabel(monthKey?: string): string {
 }
 
 export function getTodayDateString(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
+  const { year, month, day } = getBangladeshDateParts(new Date());
   return `${year}-${month}-${day}`;
 }
 

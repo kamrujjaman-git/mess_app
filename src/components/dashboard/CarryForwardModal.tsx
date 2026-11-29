@@ -20,6 +20,7 @@ import {
   getDepositEntries,
   getMonthBills,
 } from "@/lib/firestore";
+import { getFirestoreWriteErrorMessage } from "@/lib/firestore-errors";
 
 interface CarryForwardModalProps {
   targetMonthKey: string;
@@ -200,10 +201,14 @@ export function CarryForwardModal({
       }
     } catch (error) {
       console.error("Apply carry-forward balances failed:", error);
-      setApplyErrorMessage(
+      const errorMessage = getFirestoreWriteErrorMessage(
+        error,
         "Carry-forward did not finish. Completed entries are preserved; refresh status and retry the remaining members."
       );
-      toast.error("Could not complete the carry-forward.");
+      setApplyErrorMessage(
+        errorMessage
+      );
+      toast.error(getFirestoreWriteErrorMessage(error, "Could not complete the carry-forward."));
       await refreshAppliedStatus();
     } finally {
       submissionInFlight.current = false;

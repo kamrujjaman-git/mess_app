@@ -4,8 +4,9 @@ import { Fragment, memo, useMemo, useRef, useState, type MouseEvent } from "reac
 import { toast } from "react-hot-toast";
 import { ShieldAlert } from "lucide-react";
 import type { DailyMealRecord, Member, MemberMeals } from "@/lib/mess";
-import { getActiveMembers } from "@/lib/mess";
+import { getActiveMembers, getTodayDateString } from "@/lib/mess";
 import { DashboardSectionHeader } from "./DashboardSectionHeader";
+import { getFirestoreWriteErrorMessage } from "@/lib/firestore-errors";
 
 interface DailyMealsSheetProps {
   records: DailyMealRecord[];
@@ -44,7 +45,7 @@ export const DailyMealsSheet = memo(function DailyMealsSheet({
   const [draftMeals, setDraftMeals] = useState<Record<string, Record<string, MemberMeals>>>({});
   const [saving, setSaving] = useState(false);
   const togglingMealCells = useRef<Record<string, boolean>>({});
-  const todayKey = getDateKey(new Date());
+  const todayKey = getTodayDateString();
   function canEditRecord(recordDate: string) {
     return isAdmin && recordDate.startsWith(selectedMonthKey) && recordDate <= todayKey;
   }
@@ -147,7 +148,7 @@ export const DailyMealsSheet = memo(function DailyMealsSheet({
         return next;
       });
       onOptimisticToggle?.(record.date, memberId, field, currentValue > 0);
-      toast.error("Failed to save meal selection. Please try again.");
+      toast.error(getFirestoreWriteErrorMessage(error, "Failed to save meal selection. Please try again."));
     } finally {
       setSaving(false);
       togglingMealCells.current[toggleKey] = false;

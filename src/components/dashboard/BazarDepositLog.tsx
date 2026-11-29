@@ -38,6 +38,7 @@ import { useToast } from "@/components/ui/ToastProvider";
 import { SwipeableListItem } from "./SwipeableListItem";
 import type { DashboardLogSection } from "./Sidebar";
 import { DashboardSectionHeader } from "./DashboardSectionHeader";
+import { getFirestoreWriteErrorMessage } from "@/lib/firestore-errors";
 
 const mobileViewportQuery = "(max-width: 700px)";
 const subscribeToNothing = () => () => undefined;
@@ -282,7 +283,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       toast.success("Bazar log saved successfully.");
     } catch (error) {
       console.error("Update bazar log failed:", error);
-      toast.error("Failed to save bazar log. Please try again.");
+      toast.error(getFirestoreWriteErrorMessage(error, "Failed to save bazar log. Please try again."));
     } finally {
       setSaving(null);
     }
@@ -325,7 +326,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       toast.success("Deposit saved successfully.");
     } catch (error) {
       console.error("Update deposit failed:", error);
-      toast.error("Failed to save deposit. Please try again.");
+      toast.error(getFirestoreWriteErrorMessage(error, "Failed to save deposit. Please try again."));
     } finally {
       setSaving(null);
     }
@@ -348,7 +349,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       toast.success(`${BILL_LABELS[field]} updated successfully.`);
     } catch (error) {
       console.error("Update bill failed:", error);
-      toast.error(`Failed to update ${BILL_LABELS[field]}. Please try again.`);
+      toast.error(getFirestoreWriteErrorMessage(error, `Failed to update ${BILL_LABELS[field]}. Please try again.`));
     } finally {
       setSaving(null);
     }
@@ -363,7 +364,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       toast.success(`${BILL_LABELS[field]} cleared successfully.`);
     } catch (error) {
       console.error("Delete bill failed:", error);
-      toast.error(`Failed to clear ${BILL_LABELS[field]}. Please try again.`);
+      toast.error(getFirestoreWriteErrorMessage(error, `Failed to clear ${BILL_LABELS[field]}. Please try again.`));
     }
   }
 
@@ -377,7 +378,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       } catch (deleteError) {
         console.error("Delete bazar entry failed:", deleteError);
         setHiddenBazarIds((previous) => previous.filter((itemId) => itemId !== id));
-        error("Failed to delete bazar entry.");
+        error(getFirestoreWriteErrorMessage(deleteError, "Failed to delete bazar entry."));
       }
       pendingDeletes.current.delete(`bazar-${id}`);
     }, 5000);
@@ -400,7 +401,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       } catch (deleteError) {
         console.error("Delete deposit entry failed:", deleteError);
         setHiddenDepositIds((previous) => previous.filter((itemId) => itemId !== id));
-        error("Failed to delete deposit entry.");
+        error(getFirestoreWriteErrorMessage(deleteError, "Failed to delete deposit entry."));
       }
       pendingDeletes.current.delete(`deposit-${id}`);
     }, 5000);
