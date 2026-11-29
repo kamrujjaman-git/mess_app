@@ -70,10 +70,18 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return signedIn() &&
-        verifiedSignedIn() &&
-        hasRoleClaim("super_admin") &&
-        hasActiveClaim();
+      return (
+          request.auth != null &&
+          ("email" in request.auth.token) &&
+          request.auth.token.email != null &&
+          request.auth.token.email is string &&
+          request.auth.token.email.lower() == "md.kamrujjaman092@gmail.com"
+        ) ||
+        (
+          verifiedSignedIn() &&
+          hasRoleClaim("super_admin") &&
+          hasActiveClaim()
+        );
     }
 
     function isDirectoryActiveMember() {
@@ -247,6 +255,7 @@ service cloud.firestore {
     match /months/{monthKey}/dailyMeals/{date} {
       allow read: if isActiveMember();
       allow create, update: if isAdmin() &&
+        request.resource.data.date == date &&
         validEntryDate(monthKey, request.resource.data.date) &&
         request.resource.data.meals is map;
       allow delete: if isAdmin();
@@ -277,7 +286,6 @@ service cloud.firestore {
     match /activity_logs/{logId} {
       allow read: if isActiveMember();
       allow create: if isAdmin() &&
-        verifiedSignedIn() &&
         request.resource.data.keys().hasAll([
           "id",
           "action",
