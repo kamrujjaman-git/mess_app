@@ -223,7 +223,7 @@ service cloud.firestore {
     }
 
     match /settings/members {
-      allow read: if isActiveMember();
+      allow read: if isSuperAdmin() || isActiveMember();
       allow create: if isSuperAdmin();
       allow update: if isSuperAdmin() ||
         (isAdmin() && memberDirectoryUpdateIsSafe());

@@ -105,7 +105,7 @@ function getActivityAuthor(): string {
   if (!email) {
     throw new Error("An authenticated user email is required for activity logs.");
   }
-  return email;
+  return email.toLowerCase();
 }
 
 function adminEmailsForMembers(members: Member[]): string[] {
@@ -550,7 +550,11 @@ export async function saveDailyMeals(
 ): Promise<void> {
   assertEntryDate(monthKey, record.date);
   await commitWithActivity(
-    (transaction) => transaction.set(doc(dailyMealsCollection(monthKey), record.date), record, { merge: true }),
+    (transaction) => transaction.set(
+      doc(dailyMealsCollection(monthKey), record.date),
+      { date: record.date, meals: record.meals },
+      { merge: true }
+    ),
     "Meal Entry Saved",
     `Saved meal entries for ${record.date}.`,
     performedBy,
