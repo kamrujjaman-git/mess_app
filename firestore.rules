@@ -307,9 +307,14 @@ service cloud.firestore {
         request.resource.data.details is string &&
         request.resource.data.performedBy is string &&
         request.resource.data.performedBy.lower() == request.auth.token.email.lower() &&
-        request.resource.data.timestamp is string &&
-        request.resource.data.timestamp.matches(
-          "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        (
+          (
+            request.resource.data.timestamp is string &&
+            request.resource.data.timestamp.matches(
+              "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+            )
+          ) ||
+          request.resource.data.timestamp is timestamp
         );
       allow update, delete: if isSuperAdmin();
     }
