@@ -7,6 +7,7 @@ import {
 import { withIdempotency } from "@/lib/idempotency";
 import { apiResponse, type ApiRequestContext, withApiObservability } from "@/lib/observability";
 import { consumeRateLimit, rateLimitResponse } from "@/lib/rate-limit";
+import { isSuperAdminEmail } from "@/lib/roles";
 
 export const runtime = "nodejs";
 
@@ -262,6 +263,13 @@ async function authorizeProfileRequest(
       "A verified account is required to update your profile.",
       403,
       "account-validation"
+    );
+  }
+  if (!isSuperAdminEmail(callerEmail)) {
+    return profileErrorResponse(
+      "Only the Super Admin can update member profiles.",
+      403,
+      "authorization"
     );
   }
 

@@ -4,6 +4,7 @@ import { formatMonthKey } from "@/lib/mess";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiResponse, withApiObservability } from "@/lib/observability";
 import { consumeRateLimit, rateLimitResponse } from "@/lib/rate-limit";
+import { isSuperAdminEmail } from "@/lib/roles";
 
 export const runtime = "nodejs";
 
@@ -93,8 +94,7 @@ async function deleteMemberData(memberId: string, performedBy: string) {
     }
 
     const targetEmail = getMemberEmail(targetMember);
-    const configuredAdminEmail = normalizeEmail(process.env.NEXT_PUBLIC_ADMIN_EMAIL);
-    if (targetEmail && targetEmail === configuredAdminEmail) {
+    if (isSuperAdminEmail(targetEmail)) {
       throw new MemberDeletionError("The configured Super Admin cannot be deleted.", 409);
     }
 
@@ -349,15 +349,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const configuredAdminEmail = normalizeEmail(process.env.NEXT_PUBLIC_ADMIN_EMAIL);
     const callerEmail = normalizeEmail(decodedToken.email);
     if (
       decodedToken.email_verified !== true ||
-      !configuredAdminEmail ||
-      callerEmail !== configuredAdminEmail
+      !isSuperAdminEmail(callerEmail)
     ) {
       return apiResponse(
-        { ok: false, error: "Only the configured Super Admin can delete members.", step: "authorization" },
+        { ok: false, error: "Only the Super Admin can delete members.", step: "authorization" },
         403,
         "authorization"
       );

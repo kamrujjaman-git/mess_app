@@ -9,6 +9,7 @@ import {
 import { withIdempotency } from "@/lib/idempotency";
 import { apiResponse, withApiObservability } from "@/lib/observability";
 import { consumeRateLimit, rateLimitResponse } from "@/lib/rate-limit";
+import { isSuperAdminEmail } from "@/lib/roles";
 
 export const runtime = "nodejs";
 
@@ -170,6 +171,10 @@ async function mutateMember(
   callerEmail: string,
   trace: MemberMutationTrace
 ): Promise<void> {
+  if (!isSuperAdminEmail(callerEmail)) {
+    throw new MemberMutationError("Only the Super Admin can manage members.", 403);
+  }
+
   trace.step = "validate member mutation request";
   if (!isRecord(body)) {
     throw new MemberMutationError("A valid JSON request body is required.", 400);
@@ -209,15 +214,6 @@ async function mutateMember(
     const snapshot = await transaction.get(membersRef);
     const settings = snapshot.data();
     const state = memberState(settings);
-    const configuredSuperAdminEmail = normalizeEmail(process.env.NEXT_PUBLIC_ADMIN_EMAIL);
-    const isSuperAdmin = Boolean(configuredSuperAdminEmail) &&
-      callerEmail === configuredSuperAdminEmail;
-    const isActiveAdmin = state.activeEmails.includes(callerEmail) &&
-      state.adminEmails.includes(callerEmail);
-    trace.step = "authorize member mutation";
-    if (!isSuperAdmin && !isActiveAdmin) {
-      throw new MemberMutationError("An active administrator session is required.", 403);
-    }
 
     const nextMembers = [...state.members];
     let previousMember: Member | null = null;
@@ -235,15 +231,12 @@ async function mutateMember(
       }
       previousMember = nextMembers[index];
       if (operation === "update") {
-        if (inputMember!.isAdmin !== (previousMember.isAdmin === true) && !isSuperAdmin) {
-          throw new MemberMutationError("Only the configured Super Admin can change administrator roles.", 403);
-        }
         nextMember = {
           ...previousMember,
           name: inputMember!.name,
           email: inputMember!.email,
           whatsAppNumber: inputMember!.whatsAppNumber,
-          isAdmin: isSuperAdmin ? inputMember!.isAdmin : Boolean(previousMember.isAdmin),
+          isAdmin: inputMember!.isAdmin,
         };
       } else {
         nextMember = {
@@ -356,6 +349,13 @@ export async function POST(request: Request): Promise<Response> {
     if (decodedToken.email_verified !== true || !callerEmail) {
       return apiResponse({ ok: false, error: "A verified account is required." }, 403, "account-validation");
     }
+    if (!isSuperAdminEmail(callerEmail)) {
+      return apiResponse(
+        { ok: false, error: "Only the Super Admin can manage members." },
+        403,
+        "authorization"
+      );
+    }
 
     return withIdempotency(request, `manage-members:${decodedToken.uid}`, async () => {
       const limit = consumeRateLimit(`manage-members:${decodedToken.uid}`, {
@@ -396,8 +396,7 @@ export async function POST(request: Request): Promise<Response> {
           adminSdkProjectId: process.env.FIREBASE_PROJECT_ID?.trim() ||
             process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() ||
             null,
-          callerMatchesConfiguredSuperAdmin:
-            callerEmail === normalizeEmail(process.env.NEXT_PUBLIC_ADMIN_EMAIL),
+          callerIsSuperAdmin: isSuperAdminEmail(callerEmail),
         });
         return apiResponse(
           { ok: false, error: "The member change could not be completed. Refresh and try again." },

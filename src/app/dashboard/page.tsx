@@ -248,12 +248,16 @@ function DashboardContent() {
   const requestedAdminSection = getAdminSectionFromUrl(searchParams.get("adminSection"));
   const legacyAdminSubTab = searchParams.get("subtab");
   const activeSection = getSectionFromUrl(searchParams.get("section"));
-  const activeAdminSection = requestedAdminSection ??
+  const requestedSection = requestedAdminSection ??
     (activeTab === "admin"
       ? legacyAdminSubTab === "members"
         ? "all-members"
         : "daily-meals"
       : null);
+  const activeAdminSection = !isSuperAdmin &&
+    (requestedSection === "add-member" || requestedSection === "all-members")
+    ? "daily-meals"
+    : requestedSection;
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const currentMember = user?.email
@@ -785,6 +789,7 @@ function DashboardContent() {
         activeSection={activeSection}
         activeAdminSection={activeAdminSection}
         isAdmin={isAdmin}
+        isSuperAdmin={isSuperAdmin}
         expanded={sidebarExpanded}
         mobileOpen={mobileNavOpen}
         onToggleExpanded={() => setSidebarExpanded((expanded) => !expanded)}
@@ -874,6 +879,7 @@ function DashboardContent() {
                 bills={monthData.bills}
                 selectedMonthKey={monthKey}
                 activeSection={activeAdminSection}
+                isSuperAdmin={isSuperAdmin}
                 onSaveMeals={handleSaveMeals}
                 onAddBazar={handleAddBazar}
                 onAddDeposit={handleAddDeposit}

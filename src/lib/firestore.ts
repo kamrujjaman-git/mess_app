@@ -37,6 +37,7 @@ import {
 } from "./mess";
 import { recordAuditLog } from "./audit-log";
 import { logFirestoreWriteFailure } from "./firestore-errors";
+import { isSuperAdminEmail } from "./roles";
 
 function monthDoc(monthKey: string) {
   return doc(db, "months", monthKey);
@@ -56,8 +57,6 @@ function depositsCollection(monthKey: string) {
 
 const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 const CARRY_FORWARD_CHUNK_SIZE = 400;
-const RULES_SUPER_ADMIN_EMAIL = "md.kamrujjaman092@gmail.com";
-
 export function getCarryForwardDepositId(
   sourceMonthKey: string,
   memberId: string
@@ -86,17 +85,11 @@ function assertNonNegativeAmount(amount: number): void {
   }
 }
 
-function configuredSuperAdminEmail(): string {
-  return (process.env.NEXT_PUBLIC_ADMIN_EMAIL ?? "").trim().toLowerCase();
-}
-
 function assertSuperAdmin(): string {
   const user = auth.currentUser;
   const userEmail = user?.email?.trim() ?? "";
-  const email = userEmail.toLowerCase();
-  const configuredEmail = configuredSuperAdminEmail();
-  if (!user || !user.emailVerified || !userEmail || !configuredEmail || email !== configuredEmail) {
-    throw new Error("Only the configured Super Admin can delete members.");
+  if (!user || !user.emailVerified || !isSuperAdminEmail(userEmail)) {
+    throw new Error("Only the Super Admin can delete members.");
   }
   return userEmail;
 }
@@ -153,8 +146,6 @@ function recordTransactionWrite(
 
 function getFirestoreWriteDiagnostics(): Record<string, unknown> {
   const user = auth.currentUser;
-  const normalizedEmail = user?.email?.trim().toLowerCase() ?? "";
-  const configuredEmail = configuredSuperAdminEmail();
 
   return {
     firebaseProjectId: db.app.options.projectId ?? null,
@@ -164,8 +155,7 @@ function getFirestoreWriteDiagnostics(): Record<string, unknown> {
     authAndFirestoreShareApp: auth.app === db.app,
     hasCurrentUser: Boolean(user),
     currentUserEmailVerified: user?.emailVerified ?? false,
-    matchesRulesSuperAdmin: normalizedEmail === RULES_SUPER_ADMIN_EMAIL,
-    matchesConfiguredSuperAdmin: Boolean(configuredEmail) && normalizedEmail === configuredEmail,
+    matchesSuperAdminEmail: isSuperAdminEmail(user?.email),
   };
 }
 

@@ -16,7 +16,9 @@ export function logFirestoreWriteFailure(
       ? error.message
       : String(error);
 
-  console.error(`[firestore] ${operation} failed`, { ...context, code, message });
+  console.error(
+    `[firestore] ${operation} failed\n${JSON.stringify({ ...context, code, message }, null, 2)}`
+  );
 }
 
 export function getFirestoreWriteErrorMessage(

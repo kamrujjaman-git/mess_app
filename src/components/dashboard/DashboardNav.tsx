@@ -456,17 +456,19 @@ export function DashboardNav({
                     <p className="truncate text-xs text-muted dark:text-muted">{roleLabel}</p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfileOpen(false);
-                    setEditProfileOpen(true);
-                  }}
-                  className="tactile-press mt-2 flex min-h-10 w-full items-center gap-2 rounded-xl px-3 text-sm font-medium text-secondary transition-colors hover:bg-container dark:text-secondary dark:hover:bg-elevated"
-                >
-                  <Pencil className="h-4 w-4" />
-                  Edit Profile
-                </button>
+                {isSuperAdmin ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      setEditProfileOpen(true);
+                    }}
+                    className="tactile-press mt-2 flex min-h-10 w-full items-center gap-2 rounded-xl px-3 text-sm font-medium text-secondary transition-colors hover:bg-container dark:text-secondary dark:hover:bg-elevated"
+                  >
+                    <Pencil className="h-4 w-4" />
+                    Edit Profile
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => {
@@ -497,7 +499,7 @@ export function DashboardNav({
       />
       </header>
       <AnimatePresence>
-        {editProfileOpen ? (
+        {editProfileOpen && isSuperAdmin ? (
           <EditProfileModal
             user={user}
             initialName={displayName}

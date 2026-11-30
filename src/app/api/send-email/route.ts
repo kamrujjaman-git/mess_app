@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { getAdminAuth, getAdminFirestore } from "@/lib/firebase-admin";
+import { isSuperAdminEmail } from "@/lib/roles";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiResponse, withApiObservability } from "@/lib/observability";
 import { consumeRateLimit, rateLimitResponse } from "@/lib/rate-limit";
@@ -164,9 +165,8 @@ async function authorizeRequest(
             .filter((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
     );
 
-    const superAdminEmail = (process.env.NEXT_PUBLIC_ADMIN_EMAIL ?? "").trim().toLowerCase();
     const callerEmail = decodedToken.email.trim().toLowerCase();
-    const isActiveAdmin = callerEmail === superAdminEmail || activeMembers.some(
+    const isActiveAdmin = isSuperAdminEmail(callerEmail) || activeMembers.some(
         (member) =>
             member.isAdmin === true &&
             typeof member.email === "string" &&

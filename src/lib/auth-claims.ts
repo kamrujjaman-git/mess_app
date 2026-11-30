@@ -1,5 +1,6 @@
 import { getAdminAuth, getAdminFirestore } from "@/lib/firebase-admin";
 import { isMemberActive, type Member } from "@/lib/mess";
+import { isSuperAdminEmail } from "@/lib/roles";
 
 export type UserRole = "super_admin" | "admin" | "member";
 
@@ -270,8 +271,7 @@ export function resolveUserClaims(
   directory: MemberDirectory
 ): UserClaims {
   const normalizedEmail = normalizeEmail(email);
-  const configuredSuperAdminEmail = normalizeEmail(process.env.NEXT_PUBLIC_ADMIN_EMAIL);
-  if (normalizedEmail && normalizedEmail === configuredSuperAdminEmail) {
+  if (isSuperAdminEmail(normalizedEmail)) {
     return { role: "super_admin", active: true };
   }
 

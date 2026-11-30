@@ -44,6 +44,7 @@ interface NavigationItem extends SidebarDestination {
   label: string;
   icon: LucideIcon;
   adminOnly?: boolean;
+  superAdminOnly?: boolean;
 }
 
 interface NavigationGroup {
@@ -58,6 +59,7 @@ interface SidebarProps {
   activeSection: DashboardLogSection | null;
   activeAdminSection: AdminSection | null;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
   expanded: boolean;
   mobileOpen: boolean;
   onToggleExpanded: () => void;
@@ -97,8 +99,8 @@ const navigationGroups: NavigationGroup[] = [
       { label: "Add Bazar", icon: ShoppingBasket, tab: "admin", adminSection: "add-bazar" },
       { label: "Add Deposit", icon: Banknote, tab: "admin", adminSection: "add-deposit" },
       { label: "Set Fixed Bills", icon: ReceiptText, tab: "admin", adminSection: "fixed-bills" },
-      { label: "Add New Member", icon: UserPlus, tab: "admin", adminSection: "add-member" },
-      { label: "All Members", icon: Users, tab: "admin", adminSection: "all-members" },
+      { label: "Add New Member", icon: UserPlus, tab: "admin", adminSection: "add-member", superAdminOnly: true },
+      { label: "All Members", icon: Users, tab: "admin", adminSection: "all-members", superAdminOnly: true },
       { label: "Activity Log", icon: ClipboardList, tab: "admin", adminSection: "activity-log" },
     ],
   },
@@ -123,6 +125,7 @@ export function Sidebar({
   activeSection,
   activeAdminSection,
   isAdmin,
+  isSuperAdmin,
   expanded,
   mobileOpen,
   onToggleExpanded,
@@ -282,7 +285,10 @@ export function Sidebar({
                     <div id={contentId} className="mt-1">
                       <div className="ml-6 space-y-0.5 border-l border-subtle/70 pl-3 dark:border-subtle/70">
                         {group.items
-                          .filter((item) => !item.adminOnly || isAdmin)
+                          .filter((item) =>
+                            (!item.adminOnly || isAdmin) &&
+                            (!item.superAdminOnly || isSuperAdmin)
+                          )
                           .map((item) => {
                               const ItemIcon = item.icon;
                               const active = isItemActive(

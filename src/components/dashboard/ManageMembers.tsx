@@ -23,6 +23,7 @@ import { syncMemberClaims } from "@/lib/firestore";
 import { InlineActions, inputClass } from "./InlineActions";
 import { DeleteConfirmationModal } from "@/components/ui/DeleteConfirmationModal";
 import { DashboardSectionHeader } from "./DashboardSectionHeader";
+import { SUPER_ADMIN_EMAIL } from "@/lib/roles";
 
 interface ManageMembersProps {
   members: Member[];
@@ -60,7 +61,7 @@ export function ManageMembers({
 }: ManageMembersProps) {
   const reduceMotion = useReducedMotion() ?? false;
   const { isSuperAdmin } = useAuth();
-  const primaryAdminEmail = (process.env.NEXT_PUBLIC_ADMIN_EMAIL ?? "").trim().toLowerCase();
+  const primaryAdminEmail = SUPER_ADMIN_EMAIL;
 
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
@@ -229,6 +230,8 @@ export function ManageMembers({
   }
 
   const activeCount = members.filter((m) => m.status === "active").length;
+
+  if (!isSuperAdmin) return null;
 
   return (
     <div className="space-y-4">

@@ -52,6 +52,24 @@ service cloud.firestore {
         member.get("isRemoved", false) != true;
     }
 
+    function isActiveDirectoryDocumentMember(data) {
+      let members = data.get("members", null);
+      let activeEmails = data.get("activeEmails", []);
+      let email = verifiedSignedIn() ? request.auth.token.email : null;
+      return email is string &&
+        (
+          (activeEmails is list && activeEmails.hasAny([email, email.lower()])) ||
+          (
+            members is map &&
+            (
+              (email.lower() in members && isActiveDirectoryRecord(members.get(email.lower(), {}))) ||
+              (email in members && isActiveDirectoryRecord(members.get(email, {})))
+            )
+          ) ||
+          (members is list && members.hasAny([email, email.lower()]))
+        );
+    }
+
     function isDirectoryRosterActiveMember() {
       let members = directoryMembers();
       let email = request.auth.token.email;
@@ -70,18 +88,10 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return (
-          request.auth != null &&
-          ("email" in request.auth.token) &&
-          request.auth.token.email != null &&
-          request.auth.token.email is string &&
-          request.auth.token.email.lower() == "md.kamrujjaman092@gmail.com"
-        ) ||
-        (
-          verifiedSignedIn() &&
-          hasRoleClaim("super_admin") &&
-          hasActiveClaim()
-        );
+      return request.auth != null &&
+        ("email" in request.auth.token) &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == "md.kamrujjaman092@gmail.com";
     }
 
     function isDirectoryActiveMember() {
@@ -143,11 +153,6 @@ service cloud.firestore {
         data.monthKey.matches("^[0-9]{4}-(0[1-9]|1[0-2])$") &&
         data.createdAt is timestamp &&
         data.createdAt == request.time;
-    }
-
-    function memberDirectoryUpdateIsSafe() {
-      let affectedKeys = request.resource.data.diff(resource.data).affectedKeys();
-      return !affectedKeys.hasAny(['adminEmails']);
     }
 
     function isSelf(userId) {
@@ -223,24 +228,14 @@ service cloud.firestore {
     }
 
     match /settings/members {
-      allow read: if isSuperAdmin() || isActiveMember();
-      allow create: if isSuperAdmin();
-      allow update: if isSuperAdmin() ||
-        (isAdmin() && memberDirectoryUpdateIsSafe());
-      allow delete: if isSuperAdmin();
+      allow read: if isSuperAdmin() ||
+        isActiveDirectoryDocumentMember(resource.data);
+      allow create, update, delete: if isSuperAdmin();
     }
 
     match /users/{userId} {
       allow read: if isSelf(userId) || isAdmin();
-      allow create: if isSuperAdmin();
-      allow update: if isSuperAdmin() ||
-        (isAdmin() &&
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isAdmin'])) ||
-        (verifiedSignedIn() && isSelf(userId) &&
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-            'email', 'isAdmin', 'status', 'active', 'isBlocked', 'isRemoved'
-          ]));
-      allow delete: if isSuperAdmin();
+      allow create, update, delete: if isSuperAdmin();
     }
 
     match /months/{monthKey} {

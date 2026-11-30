@@ -21,6 +21,7 @@ import { doc, onSnapshot } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 import { subscribeToMembers } from "@/lib/firestore";
 import { isMemberActive, type Member } from "@/lib/mess";
+import { isSuperAdminEmail } from "@/lib/roles";
 import toast from "react-hot-toast";
 
 type AccessDeniedReason = "inactive" | "not-member" | "removed" | null;
@@ -122,9 +123,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     promise: Promise<void>;
   } | null>(null);
 
-  const adminEmail = process.env.NEXT_PUBLIC_ADMIN_EMAIL ?? "";
-  const normalizedAdminEmail = adminEmail.trim().toLowerCase();
-
   const currentMember = useMemo(() => {
     if (!user) return null;
     const normalizedEmail = user.email?.trim().toLowerCase();
@@ -138,22 +136,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user, members]);
 
   const isSuperAdmin = useMemo(() => {
-    if (!user?.email || !normalizedAdminEmail) return false;
-    const normalizedUserEmail = user.email.trim().toLowerCase();
-    return normalizedUserEmail === normalizedAdminEmail;
-  }, [user, normalizedAdminEmail]);
+    return isSuperAdminEmail(user?.email);
+  }, [user]);
 
   const canDeleteNotifications = useMemo(() => isSuperAdmin, [isSuperAdmin]);
 
   const isAdmin = useMemo(() => {
     if (!user?.email) return false;
-    const normalizedEmail = user.email.trim().toLowerCase();
-    const isPrimaryAdmin = !!normalizedAdminEmail && normalizedEmail === normalizedAdminEmail;
-    return isPrimaryAdmin || (
+    return isSuperAdminEmail(user.email) || (
       Boolean(currentMember?.isAdmin) &&
       isMemberActive(currentMember)
     );
-  }, [user, normalizedAdminEmail, currentMember]);
+  }, [user, currentMember]);
 
   const accessDeniedReason = useMemo<AccessDeniedReason>(() => {
     if (!user) return null;

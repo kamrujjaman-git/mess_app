@@ -12,6 +12,7 @@ import {
 import { formatMonthKey } from "@/lib/mess";
 import { apiResponse, withApiObservability } from "@/lib/observability";
 import { consumeRateLimit, rateLimitResponse } from "@/lib/rate-limit";
+import { isSuperAdminEmail } from "@/lib/roles";
 
 export const runtime = "nodejs";
 
@@ -56,6 +57,9 @@ export async function POST(request: Request): Promise<Response> {
     if (callerToken.email_verified !== true || !callerEmail) {
       return claimsError("A verified account is required.", 403, "account-validation");
     }
+    if (!isSuperAdminEmail(callerEmail)) {
+      return claimsError("Only the Super Admin can synchronize member access.", 403, "authorization");
+    }
 
     const limit = consumeRateLimit(`auth-claims:${callerToken.uid}`, {
       limit: CLAIMS_RATE_LIMIT,
@@ -89,14 +93,6 @@ export async function POST(request: Request): Promise<Response> {
     const targetMember = directory.members.find((member) => member.id === memberId);
     if (!targetMember) {
       return claimsError("Member not found. Refresh the dashboard and try again.", 404, "member-lookup");
-    }
-
-    const callerClaims = resolveUserClaims(callerEmail, directory);
-    const isSelfSync = normalizeEmail(targetMember.email) === callerEmail;
-    const isAuthorizedAdmin = callerClaims.role === "super_admin" ||
-      (callerClaims.role === "admin" && callerClaims.active);
-    if (!isSelfSync && !isAuthorizedAdmin) {
-      return claimsError("Only an administrator can synchronize another member's access.", 403, "authorization");
     }
 
     let photoSyncFailed = false;

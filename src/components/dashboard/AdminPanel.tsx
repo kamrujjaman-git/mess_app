@@ -20,6 +20,7 @@ interface AdminPanelProps {
   bills: MonthBills;
   selectedMonthKey: string;
   activeSection?: AdminSection | null;
+  isSuperAdmin: boolean;
   onSaveMeals?: (
     date: string,
     meals: Record<string, MemberMeals>
@@ -59,6 +60,7 @@ export function AdminPanel({
   bills,
   selectedMonthKey,
   activeSection,
+  isSuperAdmin,
   onSaveMeals,
   onAddBazar,
   onAddDeposit,
@@ -69,7 +71,12 @@ export function AdminPanel({
   onDeleteMember,
 }: AdminPanelProps) {
   const activeMembers = getActiveMembers(members);
-  const selectedSection = activeSection ?? "daily-meals";
+  const requestedSection = activeSection ?? "daily-meals";
+  const isMemberManagementSection = requestedSection === "add-member" ||
+    requestedSection === "all-members";
+  const selectedSection = !isSuperAdmin && isMemberManagementSection
+    ? "daily-meals"
+    : requestedSection;
 
   const [mealDate, setMealDate] = useState(`${selectedMonthKey}-01`);
   const [mealInputs, setMealInputs] = useState<Record<string, MemberMeals>>(
