@@ -825,11 +825,12 @@ export async function applyCarryForwardBalances(
               trace.failedReadPaths.push(membersRef.path);
               throw error;
             });
-            const currentMembers = parseMembers(
-              membersSnapshot.exists() ? membersSnapshot.data() : undefined
-            );
+            const currentMembers = membersSnapshot.exists()
+              ? parseMembers(membersSnapshot.data())
+              : null;
             const activeMemberById = new Map(
-              getActiveMembers(currentMembers).map((member) => [member.id, member])
+              (currentMembers ? getActiveMembers(currentMembers) : [])
+                .map((member) => [member.id, member])
             );
             const refs = chunk.map((balance) => ({
               balance,
@@ -851,7 +852,7 @@ export async function applyCarryForwardBalances(
               if (snapshots[index].exists()) return;
 
               const member = activeMemberById.get(balance.memberId);
-              if (!member) {
+              if (currentMembers && !member) {
                 throw new Error(
                   `${balance.memberName} is no longer an active member. Refresh the preview and try again.`
                 );
@@ -859,8 +860,8 @@ export async function applyCarryForwardBalances(
 
               recordTransactionWrite(trace, "set", ref.path);
               transaction.set(ref, {
-                memberId: member.id,
-                memberName: member.name,
+                memberId: member?.id ?? balance.memberId,
+                memberName: member?.name ?? balance.memberName,
                 amount: balance.amount,
                 date: targetDate,
                 note: `Carry forward from ${sourceMonthLabel}`,
@@ -1031,6 +1032,7 @@ async function commitWithActivity(
   validateMembers?: (members: Member[]) => void
 ): Promise<void> {
   const trace = createTransactionWriteTrace();
+  const { activityRef, log } = buildActivityLog(action, details, performedBy);
   await performFirestoreWrite(`save ${action.toLowerCase()}`, () =>
     runTransaction(db, async (transaction) => {
       trace.step = "start transaction callback";
@@ -1047,13 +1049,12 @@ async function commitWithActivity(
           throw error;
         });
         trace.step = `validate member references after reading ${membersRef.path}`;
-        validateMembers(parseMembers(membersSnapshot.exists() ? membersSnapshot.data() : undefined));
+        if (membersSnapshot.exists()) {
+          validateMembers(parseMembers(membersSnapshot.data()));
+        }
       }
 
       writeOperation(transaction, trace);
-      const { activityRef, log } = buildActivityLog(action, details, performedBy);
-      recordTransactionWrite(trace, "set", activityRef.path);
-      transaction.set(activityRef, log);
       trace.step = "commit transaction";
     }),
     () => ({
@@ -1063,6 +1064,23 @@ async function commitWithActivity(
       transactionFailedReadPaths: [...trace.failedReadPaths],
     })
   );
+
+  try {
+    await performFirestoreWrite(
+      "create activity log after primary write",
+      () => setDoc(activityRef, log),
+      () => ({ transactionStep: "setDoc", writePath: activityRef.path })
+    );
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error &&
+        typeof error.code === "string"
+      ? error.code
+      : "unknown";
+    console.error("Primary data was saved, but its activity log could not be saved.", {
+      action,
+      code,
+    });
+  }
 }
 
 export async function createActivityLog(

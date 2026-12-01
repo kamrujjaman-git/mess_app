@@ -223,7 +223,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [sessionRetryCount]);
 
   useEffect(() => {
-    if (!user || sessionLoading) return;
+    if (!user) return;
 
     const unsubscribe = subscribeToMembers(
       (fetchedMembers) => {
@@ -238,7 +238,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
 
     return unsubscribe;
-  }, [user, sessionLoading]);
+  }, [user]);
 
   useEffect(() => {
     if (!user) return;

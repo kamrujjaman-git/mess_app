@@ -341,7 +341,7 @@ function DashboardContent() {
     activeAdminSection
   );
   useEffect(() => {
-    if (!user || !hasAccess) return;
+    if (!user || (!hasAccess && !accessLoading)) return;
     const unsub = subscribeToMonthData(
       monthKey,
       (data) => {
@@ -356,7 +356,7 @@ function DashboardContent() {
           : "unknown";
         console.error("Failed to load month data:", { code });
         if (
-          sessionLoading &&
+          (sessionLoading || accessLoading) &&
           (code === "permission-denied" || code.endsWith("/permission-denied"))
         ) {
           return;
@@ -370,7 +370,7 @@ function DashboardContent() {
       }
     );
     return unsub;
-  }, [monthKey, user, hasAccess, sessionLoading]);
+  }, [monthKey, user, hasAccess, accessLoading, sessionLoading]);
 
   const currentDataError = dataError?.monthKey === monthKey ? dataError.message : null;
   const stats = useMemo(
