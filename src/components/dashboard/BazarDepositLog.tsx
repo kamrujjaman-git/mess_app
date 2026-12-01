@@ -746,9 +746,9 @@ export const BazarDepositLog = memo(function BazarDepositLog({
                           <SwipeableListItem
                             onEdit={() => startEditBazar(entry)}
                             onDelete={() => requestDeleteEntry("bazar", entry.id)}
+                            isExpanded={isExpanded}
                             editLabel="Edit bazar entry"
                             deleteLabel="Delete bazar entry"
-                            className="rounded-xl"
                           >
                             <div className="space-y-2">
                               <div className="flex min-w-0 items-center gap-2">
@@ -923,9 +923,9 @@ export const BazarDepositLog = memo(function BazarDepositLog({
                           <SwipeableListItem
                             onEdit={() => startEditDeposit(entry)}
                             onDelete={() => requestDeleteEntry("deposit", entry.id)}
+                            isExpanded={isExpanded}
                             editLabel="Edit deposit"
                             deleteLabel="Delete deposit"
-                            className="rounded-xl"
                           >
                             <div className="space-y-2">
                               <div className="flex min-w-0 items-center gap-2">
