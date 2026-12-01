@@ -10,6 +10,7 @@ import {
   LayoutGrid,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   ReceiptText,
   ShieldCheck,
   ShoppingBasket,
@@ -64,6 +65,7 @@ interface SidebarProps {
   mobileOpen: boolean;
   onToggleExpanded: () => void;
   onCloseMobile: () => void;
+  onEditProfile: () => void;
   onNavigate: (destination: SidebarDestination) => void;
 }
 
@@ -130,6 +132,7 @@ export function Sidebar({
   mobileOpen,
   onToggleExpanded,
   onCloseMobile,
+  onEditProfile,
   onNavigate,
 }: SidebarProps) {
   const reduceMotion = useReducedMotion();
@@ -331,6 +334,21 @@ export function Sidebar({
                 </div>
               );
             })}
+          <button
+            type="button"
+            title={canShowLabels ? undefined : "Edit Profile"}
+            aria-label="Edit Profile"
+            onClick={() => {
+              onCloseMobile();
+              onEditProfile();
+            }}
+            className={`mt-3 flex min-h-11 w-full items-center gap-3 rounded-2xl border-t border-subtle px-3 pt-3 text-left text-sm font-medium text-secondary transition-colors hover:bg-container/80 dark:hover:bg-elevated/80 ${
+              canShowLabels ? "" : "justify-center px-0"
+            }`}
+          >
+            <Pencil className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+            {canShowLabels ? <span>Edit Profile</span> : <span className="sr-only">Edit Profile</span>}
+          </button>
         </nav>
       </>
     );

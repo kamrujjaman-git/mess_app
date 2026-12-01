@@ -119,6 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const [profileVersion, setProfileVersion] = useState(0);
   const sessionSyncRef = useRef<{
+    uid: string;
     controller: AbortController;
     promise: Promise<void>;
   } | null>(null);
@@ -171,6 +172,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const accessLoading = Boolean(user && !isSuperAdmin && !membersReady);
 
+  const ensureSessionCookie = useCallback((firebaseUser: User) => {
+    const pendingSync = sessionSyncRef.current;
+    if (
+      pendingSync?.uid === firebaseUser.uid &&
+      !pendingSync.controller.signal.aborted
+    ) {
+      return pendingSync.promise;
+    }
+
+    const controller = new AbortController();
+    setSessionLoading(true);
+    setSessionError(null);
+    const promise = syncSessionCookie(firebaseUser, controller.signal)
+      .then(() => {
+        if (controller.signal.aborted) return;
+        setSessionError(null);
+        setSessionLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        console.error("Failed to establish the server session.");
+        setSessionError(
+          error instanceof Error
+            ? error.message
+            : "Could not establish a secure session. Please retry."
+        );
+        setSessionLoading(false);
+        toast.error("Could not establish a secure session. Please retry.");
+        throw error;
+      });
+
+    sessionSyncRef.current = {
+      uid: firebaseUser.uid,
+      controller,
+      promise,
+    };
+    void promise.catch(() => {});
+    return promise;
+  }, []);
+
   useEffect(() => {
     let activeController: AbortController | null = null;
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
@@ -180,36 +221,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setMembersReady(false);
       if (!firebaseUser) {
         activeController = null;
+        sessionSyncRef.current?.controller.abort();
         sessionSyncRef.current = null;
         setMembers([]);
         setSessionLoading(false);
         setSessionError(null);
       } else {
-        setSessionLoading(true);
-        setSessionError(null);
-
-        const controller = new AbortController();
-        activeController = controller;
-        const syncPromise = syncSessionCookie(firebaseUser, controller.signal)
-          .then(() => {
-            if (controller.signal.aborted) return;
-            setSessionError(null);
-            setSessionLoading(false);
-          })
-          .catch((error: unknown) => {
-            if (controller.signal.aborted) return;
-            console.error("Failed to establish the server session.");
-            setSessionError(
-              error instanceof Error
-                ? error.message
-                : "Could not establish a secure session. Please retry."
-            );
-            setSessionLoading(false);
-            toast.error("Could not establish a secure session. Please retry.");
-          });
-
-        sessionSyncRef.current = { controller, promise: syncPromise };
-        void syncPromise;
+        const syncPromise = ensureSessionCookie(firebaseUser);
+        activeController = sessionSyncRef.current?.controller ?? null;
+        void syncPromise.catch(() => {});
       }
     });
 
@@ -220,7 +240,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       unsubscribe();
     };
-  }, [sessionRetryCount]);
+  }, [ensureSessionCookie, sessionRetryCount]);
 
   useEffect(() => {
     if (!user) return;
@@ -265,8 +285,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signInWithGoogle = useCallback(async () => {
     const provider = new GoogleAuthProvider();
-    await signInWithPopup(auth, provider);
-  }, []);
+    const credential = await signInWithPopup(auth, provider);
+    await ensureSessionCookie(credential.user);
+  }, [ensureSessionCookie]);
 
   const retrySessionSync = useCallback(() => {
     setSessionRetryCount((count) => count + 1);
@@ -287,7 +308,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     const pendingSync = sessionSyncRef.current;
     pendingSync?.controller.abort();
-    await pendingSync?.promise;
+    await pendingSync?.promise.catch(() => {});
 
     let cookieClearFailed = false;
     try {

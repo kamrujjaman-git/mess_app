@@ -37,6 +37,8 @@ interface ProfileAuthorization {
   adminAuth: AdminAuth;
   decodedToken: DecodedProfileToken;
   callerEmail: string;
+  firestore: ReturnType<typeof getAdminFirestore>;
+  isSuperAdmin: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,6 +47,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeEmail(value: unknown): string {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function isActiveMemberRecord(member: unknown): member is Record<string, unknown> {
+  return isRecord(member) &&
+    member.status !== "inactive" &&
+    member.status !== "removed" &&
+    member.active !== false &&
+    member.isBlocked !== true &&
+    member.isRemoved !== true;
+}
+
+function isMemberForCaller(
+  member: unknown,
+  uid: string,
+  email: string
+): member is Record<string, unknown> {
+  return isRecord(member) && (
+    member.uid === uid ||
+    member.userId === uid ||
+    member.id === uid ||
+    normalizeEmail(member.email) === email
+  );
 }
 
 function isInvalidIdTokenError(error: unknown): boolean {
@@ -265,20 +289,46 @@ async function authorizeProfileRequest(
       "account-validation"
     );
   }
-  if (!isSuperAdminEmail(callerEmail)) {
+
+  let firestore: ReturnType<typeof getAdminFirestore>;
+  try {
+    firestore = getAdminFirestore();
+    if (!isSuperAdminEmail(callerEmail)) {
+      const membersSnapshot = await firestore.doc("settings/members").get();
+      const members = membersSnapshot.data()?.members;
+      const hasActiveMemberRecord = Array.isArray(members) &&
+        members.some((member) =>
+          isActiveMemberRecord(member) &&
+          isMemberForCaller(member, decodedToken.uid, callerEmail)
+        );
+      if (!hasActiveMemberRecord) {
+        return profileErrorResponse(
+          "Only active members can update their own profile.",
+          403,
+          "authorization"
+        );
+      }
+    }
+  } catch {
     return profileErrorResponse(
-      "Only the Super Admin can update member profiles.",
-      403,
-      "authorization"
+      "Could not verify your active membership. Try again or contact an administrator.",
+      503,
+      "membership-lookup"
     );
   }
 
-  return { adminAuth, decodedToken, callerEmail };
+  return {
+    adminAuth,
+    decodedToken,
+    callerEmail,
+    firestore,
+    isSuperAdmin: isSuperAdminEmail(callerEmail),
+  };
 }
 
 async function updateProfile(
   request: Request,
-  { adminAuth, decodedToken, callerEmail }: ProfileAuthorization,
+  { adminAuth, decodedToken, callerEmail, firestore, isSuperAdmin }: ProfileAuthorization,
   context: ApiRequestContext
 ) {
   let formData: FormData;
@@ -289,6 +339,36 @@ async function updateProfile(
       "A valid profile update is required.",
       400,
       "body-parsing"
+    );
+  }
+
+  const allowedFields = new Set(["name", "avatar", "targetUid"]);
+  for (const [field] of formData.entries()) {
+    if (!allowedFields.has(field)) {
+      return profileErrorResponse(
+        "You can only update your own name and profile picture.",
+        403,
+        "input-authorization"
+      );
+    }
+  }
+  if (
+    formData.getAll("name").length !== 1 ||
+    formData.getAll("avatar").length > 1 ||
+    formData.getAll("targetUid").length > 1
+  ) {
+    return profileErrorResponse(
+      "A valid profile update is required.",
+      400,
+      "input-validation"
+    );
+  }
+  const targetUid = formData.get("targetUid");
+  if (targetUid !== null && targetUid !== decodedToken.uid) {
+    return profileErrorResponse(
+      "You can only update your own profile.",
+      403,
+      "input-authorization"
     );
   }
 
@@ -310,29 +390,11 @@ async function updateProfile(
     return profileErrorResponse("Choose a valid image file.", 400, "image-validation");
   }
 
-  let firestore: ReturnType<typeof getAdminFirestore>;
-  try {
-    firestore = getAdminFirestore();
-  } catch {
-    return profileErrorResponse(
-      "Could not initialize the profile database. Try again or contact an administrator.",
-      503,
-      "firestore-initialization"
-    );
-  }
   const userRef = firestore.doc(`users/${decodedToken.uid}`);
   const membersRef = firestore.doc("settings/members");
-  const profileRefs = new Map<string, typeof userRef>([[userRef.path, userRef]]);
-  const tokenEmail = decodedToken.email?.trim() || callerEmail;
-  const storedProfilePhotoURLs: string[] = [];
+  let storedProfilePhotoURL: string | null = null;
   try {
-    const emailVariants = [...new Set([tokenEmail, callerEmail])];
-    const [existingUser, ...emailProfiles] = await Promise.all([
-      userRef.get(),
-      ...emailVariants.map((email) =>
-        firestore.collection("users").where("email", "==", email).get()
-      ),
-    ]);
+    const existingUser = await userRef.get();
     const existingUserData = existingUser.data();
     const storedEmail = normalizeEmail(existingUserData?.email);
     if (storedEmail && storedEmail !== callerEmail) {
@@ -343,17 +405,7 @@ async function updateProfile(
       );
     }
     if (typeof existingUserData?.photoURL === "string") {
-      storedProfilePhotoURLs.push(existingUserData.photoURL);
-    }
-
-    for (const profileSnapshot of emailProfiles) {
-      for (const profile of profileSnapshot.docs) {
-        profileRefs.set(profile.ref.path, profile.ref);
-        const profilePhotoURL = profile.data().photoURL;
-        if (typeof profilePhotoURL === "string") {
-          storedProfilePhotoURLs.push(profilePhotoURL);
-        }
-      }
+      storedProfilePhotoURL = existingUserData.photoURL;
     }
   } catch {
     return profileErrorResponse(
@@ -384,35 +436,26 @@ async function updateProfile(
     );
   }
 
-  let updatedUser: Awaited<
-    ReturnType<ReturnType<typeof getAdminAuth>["updateUser"]>
+  let existingAuthUser: Awaited<
+    ReturnType<ReturnType<typeof getAdminAuth>["getUser"]>
   >;
   try {
-    const authUpdates = photoURL && !photoURLIsDataURL
-      ? { displayName: name, photoURL }
-      : { displayName: name };
-    updatedUser = await adminAuth.updateUser(decodedToken.uid, authUpdates);
+    existingAuthUser = await adminAuth.getUser(decodedToken.uid);
   } catch {
     return profileErrorResponse(
-      "Could not update your sign-in profile. Try again or contact an administrator.",
+      "Could not look up your sign-in profile. Try again or contact an administrator.",
       503,
-      "auth-profile-update"
+      "auth-profile-lookup"
     );
   }
 
-  let nextPhotoURL = photoURL ?? updatedUser.photoURL ?? null;
+  let nextPhotoURL = photoURL ?? existingAuthUser.photoURL ?? null;
   try {
     await firestore.runTransaction(async (transaction) => {
-      const [profileSnapshots, membersSnapshot] = await Promise.all([
-        Promise.all([...profileRefs.values()].map((profileRef) => transaction.get(profileRef))),
+      const [userSnapshot, membersSnapshot] = await Promise.all([
+        transaction.get(userRef),
         transaction.get(membersRef),
       ]);
-      const userSnapshot = profileSnapshots.find(
-        (profileSnapshot) => profileSnapshot.ref.path === userRef.path
-      );
-      if (!userSnapshot) {
-        throw new Error("The signed-in profile record could not be read.");
-      }
       const transactionEmail = normalizeEmail(userSnapshot.data()?.email);
       if (transactionEmail && transactionEmail !== callerEmail) {
         throw new ProfileUpdateError(
@@ -423,22 +466,33 @@ async function updateProfile(
       }
 
       const members = membersSnapshot.data()?.members;
-      const matchesCaller = (member: unknown) =>
-        isRecord(member) &&
-        (normalizeEmail(member.email) === callerEmail ||
-          member.uid === decodedToken.uid ||
-          member.userId === decodedToken.uid ||
-          member.id === decodedToken.uid);
-      const matchingMember = Array.isArray(members)
-        ? members.find(matchesCaller)
+      const matchingMemberIndex = Array.isArray(members)
+        ? members.findIndex((member) =>
+          isMemberForCaller(member, decodedToken.uid, callerEmail) &&
+          (isSuperAdmin || isActiveMemberRecord(member))
+        )
+        : -1;
+      const matchingMember = matchingMemberIndex >= 0
+        ? members[matchingMemberIndex]
         : undefined;
+      if (
+        !isSuperAdmin &&
+        (!isActiveMemberRecord(matchingMember) ||
+          !isMemberForCaller(matchingMember, decodedToken.uid, callerEmail))
+      ) {
+        throw new ProfileUpdateError(
+          "Only active members can update their own profile.",
+          403,
+          "authorization"
+        );
+      }
       const memberPhotoURL = isRecord(matchingMember) &&
         typeof matchingMember.photoURL === "string"
         ? matchingMember.photoURL
         : null;
       const storedPhotoURLs = [
         ...(memberPhotoURL ? [memberPhotoURL] : []),
-        ...storedProfilePhotoURLs,
+        ...(storedProfilePhotoURL ? [storedProfilePhotoURL] : []),
       ].filter((value) => value.trim());
       const customStoredPhotoURL = storedPhotoURLs.find(
         (value) => !isGoogleProfilePhotoURL(value)
@@ -446,112 +500,70 @@ async function updateProfile(
       nextPhotoURL = photoURL ??
         customStoredPhotoURL ??
         storedPhotoURLs[0] ??
-        updatedUser.photoURL ??
+        existingAuthUser.photoURL ??
         null;
 
-      const profilePatch: Record<string, unknown> = {
-        name,
-        email: tokenEmail,
-        photoURL: nextPhotoURL,
-      };
-      if (!userSnapshot.exists && isRecord(matchingMember)) {
-        profilePatch.status = matchingMember.status === "removed"
-          ? "removed"
-          : matchingMember.status === "inactive" || matchingMember.active === false
-            ? "inactive"
-            : "active";
-        profilePatch.active = matchingMember.active !== false &&
-          matchingMember.status !== "inactive" &&
-          matchingMember.status !== "removed";
-        profilePatch.isAdmin = matchingMember.isAdmin === true;
-        profilePatch.isBlocked = matchingMember.isBlocked === true;
-        profilePatch.isRemoved = matchingMember.isRemoved === true ||
-          matchingMember.status === "removed";
-        profilePatch.whatsAppNumber = String(matchingMember.whatsAppNumber ?? "").trim();
-      }
-      transaction.set(userRef, profilePatch, { merge: true });
-
-      for (const profileSnapshot of profileSnapshots) {
-        if (
-          !profileSnapshot.exists ||
-          profileSnapshot.ref.path === userRef.path ||
-          normalizeEmail(profileSnapshot.data()?.email) !== callerEmail
-        ) {
-          continue;
-        }
-        transaction.set(profileSnapshot.ref, {
-          name,
-          email: tokenEmail,
-          photoURL: nextPhotoURL,
-        }, { merge: true });
-      }
-
-      if (Array.isArray(members)) {
-        let changed = false;
-        const updatedMembers = members.map((member) => {
-          if (!matchesCaller(member)) return member;
-          changed = true;
-          return { ...member, name, photoURL: nextPhotoURL };
+      transaction.set(userRef, { name, photoURL: nextPhotoURL }, { merge: true });
+      if (Array.isArray(members) && matchingMemberIndex >= 0) {
+        const updatedMembers = members.map((member, index) => {
+          return index === matchingMemberIndex
+            ? { ...member, name, photoURL: nextPhotoURL }
+            : member;
         });
-        if (changed) {
-          const activeMembers = updatedMembers.filter((member) =>
-            isRecord(member) &&
-            member.status !== "inactive" &&
-            member.status !== "removed" &&
-            member.active !== false &&
-            member.isBlocked !== true &&
-            member.isRemoved !== true &&
-            normalizeEmail(member.email)
+        const projectedDocument = {
+          ...membersSnapshot.data(),
+          members: updatedMembers,
+        };
+        const hasDataURLAvatar = updatedMembers.some(
+          (member) => isRecord(member) && isDataImageURL(member.photoURL)
+        );
+        const serializedDocument = JSON.stringify(projectedDocument);
+        if (
+          hasDataURLAvatar &&
+          serializedDocument &&
+          Buffer.byteLength(serializedDocument, "utf8") > MAX_MEMBERS_DOCUMENT_BYTES
+        ) {
+          throw new ProfileUpdateError(
+            "The member profile data is too large to store another inline picture. Reduce the roster picture sizes or provision Firebase Storage.",
+            413,
+            "firestore-roster-size"
           );
-          const activeAdmins = activeMembers.filter((member) =>
-            isRecord(member) && member.isAdmin === true
-          );
-          const membersUpdate = {
-            members: updatedMembers,
-            activeEmails: activeMembers.map((member) => normalizeEmail(member.email)),
-            adminEmails: activeAdmins.map((member) => normalizeEmail(member.email)),
-          };
-          const projectedMembersDocument = {
-            ...membersSnapshot.data(),
-            ...membersUpdate,
-          };
-          const hasDataURLAvatar = updatedMembers.some(
-            (member) => isRecord(member) && isDataImageURL(member.photoURL)
-          );
-          const serializedDocument = JSON.stringify(projectedMembersDocument);
-          if (
-            hasDataURLAvatar &&
-            serializedDocument &&
-            Buffer.byteLength(serializedDocument, "utf8") > MAX_MEMBERS_DOCUMENT_BYTES
-          ) {
-            throw new ProfileUpdateError(
-              "The member profile data is too large to store another inline picture. Reduce the roster picture sizes or provision Firebase Storage.",
-              413,
-              "firestore-roster-size"
-            );
-          }
-          transaction.set(membersRef, membersUpdate, { merge: true });
         }
+        transaction.set(membersRef, { members: updatedMembers }, { merge: true });
       }
     });
 
-    const successResponse = apiResponse(
-      { ok: true, name, photoURL: nextPhotoURL },
-      200,
-      usedStorageFallback ? "storage-fallback" : "complete"
-    );
-    if (usedStorageFallback) context.setStep("storage-fallback");
-    return successResponse;
   } catch (error) {
     if (error instanceof ProfileUpdateError) {
       return profileErrorResponse(error.message, error.status, error.step);
     }
     return profileErrorResponse(
-      "Your sign-in profile may have updated, but the member record could not be synced. Save again or contact an administrator.",
+      "Could not sync your profile records. Save again or contact an administrator.",
       503,
       "firestore-sync"
     );
   }
+
+  try {
+    const authUpdates = photoURL && !photoURLIsDataURL
+      ? { displayName: name, photoURL }
+      : { displayName: name };
+    await adminAuth.updateUser(decodedToken.uid, authUpdates);
+  } catch {
+    return profileErrorResponse(
+      "Your profile was saved, but sign-in profile sync failed. Save again or contact an administrator.",
+      503,
+      "auth-profile-update"
+    );
+  }
+
+  const successResponse = apiResponse(
+    { ok: true, name, photoURL: nextPhotoURL },
+    200,
+    usedStorageFallback ? "storage-fallback" : "complete"
+  );
+  if (usedStorageFallback) context.setStep("storage-fallback");
+  return successResponse;
 }
 
 export async function POST(request: Request) {

@@ -39,6 +39,7 @@ export default function LoginPage() {
   const {
     user,
     loading,
+    sessionLoading,
     accessLoading,
     hasAccess,
     accessDeniedReason,
@@ -50,16 +51,17 @@ export default function LoginPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!loading && !accessLoading && user && hasAccess) {
+    if (!loading && !sessionLoading && !accessLoading && user && hasAccess) {
       router.replace("/dashboard");
     }
-  }, [user, loading, accessLoading, hasAccess, router]);
+  }, [user, loading, sessionLoading, accessLoading, hasAccess, router]);
 
   async function handleSignIn() {
     setSigningIn(true);
     setError("");
     try {
       await signInWithGoogle();
+      router.replace("/dashboard");
     } catch {
       setError("Sign in failed. Please try again.");
     } finally {

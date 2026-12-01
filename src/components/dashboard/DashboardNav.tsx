@@ -30,7 +30,6 @@ import { PremiumDatePicker } from "@/components/ui/PremiumDatePicker";
 import { useToast } from "@/components/ui/ToastProvider";
 import { formatCurrency } from "@/lib/mess";
 import { DeleteConfirmationModal } from "@/components/ui/DeleteConfirmationModal";
-import { EditProfileModal } from "./EditProfileModal";
 import { getFirestoreWriteErrorMessage } from "@/lib/firestore-errors";
 
 interface DashboardNavProps {
@@ -41,9 +40,11 @@ interface DashboardNavProps {
   user: User;
   isAdmin: boolean;
   memberName?: string | null;
+  profilePhotoURL: string | null;
   breadcrumbLabel: string;
   totalBalance?: number | null;
   onLogout: () => void;
+  onEditProfile: () => void;
   sidebarExpanded: boolean;
   onOpenMobileNav: () => void;
 }
@@ -56,9 +57,11 @@ export function DashboardNav({
   user,
   isAdmin,
   memberName,
+  profilePhotoURL,
   breadcrumbLabel,
   totalBalance,
   onLogout,
+  onEditProfile,
   sidebarExpanded,
   onOpenMobileNav,
 }: DashboardNavProps) {
@@ -66,13 +69,10 @@ export function DashboardNav({
     isAdmin: authIsAdmin,
     isSuperAdmin,
     canDeleteNotifications,
-    members,
-    userProfilePhotoURL,
-    refreshUserProfile,
   } = useAuth();
   const reduceMotion = useReducedMotion();
   const { undo, error } = useToast();
-  const [imageFailed, setImageFailed] = useState(false);
+  const [failedImageURL, setFailedImageURL] = useState<string | null>(null);
   const [isDark, setIsDark] = useState(() => {
     if (typeof window === "undefined") return false;
     const storedTheme = window.localStorage.getItem("theme");
@@ -81,11 +81,6 @@ export function DashboardNav({
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
   const [showNotifications, setShowNotifications] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [editProfileOpen, setEditProfileOpen] = useState(false);
-  const [profileOverride, setProfileOverride] = useState<{
-    name: string;
-    photoURL: string | null;
-  } | null>(null);
   const [lastSeenTimestamp, setLastSeenTimestamp] = useState<string | null>(() =>
     typeof window === "undefined" ? null : window.localStorage.getItem("mess_activity_last_seen")
   );
@@ -162,18 +157,8 @@ export function DashboardNav({
   }, [visibleActivityLogs, lastSeenTimestamp]);
 
   const roleLabel = isSuperAdmin ? "Super Admin" : isAdmin || authIsAdmin ? "Admin" : "Member";
-  const memberPhotoURL = useMemo(() => {
-    const email = user.email?.trim().toLowerCase();
-    if (!email) return null;
-    return members.find((member) => member.email.trim().toLowerCase() === email)?.photoURL ?? null;
-  }, [members, user.email]);
-  const displayName = useMemo(() => {
-    if (profileOverride) return profileOverride.name;
-    return memberName?.trim() || user?.displayName?.trim() || "Member";
-  }, [memberName, profileOverride, user]);
-  const avatarURL = profileOverride
-    ? profileOverride.photoURL
-    : memberPhotoURL ?? userProfilePhotoURL ?? user.photoURL;
+  const displayName = memberName?.trim() || user?.displayName?.trim() || "Member";
+  const avatarURL = profilePhotoURL ?? user.photoURL;
 
   const avatarInitial = displayName?.trim()?.charAt(0)?.toUpperCase() ?? "M";
 
@@ -225,6 +210,7 @@ export function DashboardNav({
       <div className="mx-auto grid w-full max-w-7xl grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 px-3 py-3 sm:px-4 sm:py-4 md:flex md:flex-nowrap md:justify-between md:gap-3 lg:px-8">
         <div className="col-start-1 row-start-1 flex min-w-0 flex-1 items-center gap-1 overflow-hidden md:hidden">
           <button
+            ref={profileTriggerRef}
             type="button"
             onClick={onOpenMobileNav}
             className="tactile-press flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-secondary transition-colors hover:bg-container sm:h-9 sm:w-9"
@@ -389,21 +375,20 @@ export function DashboardNav({
 
           <div className="relative flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
-              ref={profileTriggerRef}
               type="button"
               onClick={() => setProfileOpen((previous) => !previous)}
               className="tactile-press relative shrink-0 rounded-full"
               aria-label={profileOpen ? "Close profile menu" : "Open profile menu"}
               aria-expanded={profileOpen}
             >
-              {avatarURL && !imageFailed ? (
+              {avatarURL && failedImageURL !== avatarURL ? (
                 <Image
                   src={avatarURL}
                   alt={displayName}
                   width={36}
                   height={36}
                   unoptimized
-                  onError={() => setImageFailed(true)}
+                  onError={() => setFailedImageURL(avatarURL)}
                   className="h-8 w-8 rounded-full object-cover ring-2 ring-brand/30 sm:h-9 sm:w-9"
                 />
               ) : (
@@ -437,7 +422,7 @@ export function DashboardNav({
                   className="clay-card absolute right-0 top-full z-50 mt-2 w-52 origin-top-right transform-gpu p-2 text-left will-change-transform sm:right-0"
                 >
                 <div className="flex items-center gap-2 border-b border-subtle/70 px-3 pb-2 dark:border-subtle/70">
-                  {avatarURL && !imageFailed ? (
+                  {avatarURL && failedImageURL !== avatarURL ? (
                     <Image
                       src={avatarURL}
                       alt=""
@@ -456,19 +441,17 @@ export function DashboardNav({
                     <p className="truncate text-xs text-muted dark:text-muted">{roleLabel}</p>
                   </div>
                 </div>
-                {isSuperAdmin ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      setEditProfileOpen(true);
-                    }}
-                    className="tactile-press mt-2 flex min-h-10 w-full items-center gap-2 rounded-xl px-3 text-sm font-medium text-secondary transition-colors hover:bg-container dark:text-secondary dark:hover:bg-elevated"
-                  >
-                    <Pencil className="h-4 w-4" />
-                    Edit Profile
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    onEditProfile();
+                  }}
+                  className="tactile-press mt-2 flex min-h-10 w-full items-center gap-2 rounded-xl px-3 text-sm font-medium text-secondary transition-colors hover:bg-container dark:text-secondary dark:hover:bg-elevated"
+                >
+                  <Pencil className="h-4 w-4" />
+                  Edit Profile
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -498,26 +481,6 @@ export function DashboardNav({
         onCancel={() => setPendingDeleteLogId(null)}
       />
       </header>
-      <AnimatePresence>
-        {editProfileOpen && isSuperAdmin ? (
-          <EditProfileModal
-            user={user}
-            initialName={displayName}
-            initialPhotoURL={avatarURL}
-            onClose={() => {
-              setEditProfileOpen(false);
-              requestAnimationFrame(() => profileTriggerRef.current?.focus());
-            }}
-            onSaved={(name, photoURL) => {
-              setProfileOverride({ name, photoURL });
-              setImageFailed(false);
-              void refreshUserProfile().catch((error) => {
-                console.error("Could not refresh the signed-in profile:", error);
-              });
-            }}
-          />
-        ) : null}
-      </AnimatePresence>
     </>
   );
 }

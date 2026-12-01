@@ -20,6 +20,7 @@ import { SummaryTable } from "@/components/dashboard/SummaryTable";
 import { DailyMealsSheet } from "@/components/dashboard/DailyMealsSheet";
 import { BazarDepositLog } from "@/components/dashboard/BazarDepositLog";
 import { AdminPanel } from "@/components/dashboard/AdminPanel";
+import { EditProfileModal } from "@/components/dashboard/EditProfileModal";
 import { LogCardSkeleton, MealSheetSkeleton, SummaryCardSkeleton } from "@/components/dashboard/Skeletons";
 import {
   calculateMessStats,
@@ -231,6 +232,8 @@ function DashboardContent() {
     accessDeniedReason,
     members,
     logout,
+    refreshUserProfile,
+    userProfilePhotoURL,
   } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -260,6 +263,12 @@ function DashboardContent() {
     : requestedSection;
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [profileEditorOpen, setProfileEditorOpen] = useState(false);
+  const [profileOverride, setProfileOverride] = useState<{
+    uid: string;
+    name: string;
+    photoURL: string | null;
+  } | null>(null);
   const currentMember = user?.email
     ? members.find(
       (member) =>
@@ -734,7 +743,16 @@ function DashboardContent() {
     router.replace("/");
   }, [logout, router]);
 
-  const memberDisplayName = currentMember?.name?.trim() || user?.displayName?.trim() || "Member";
+  const currentProfileOverride = profileOverride?.uid === user?.uid
+    ? profileOverride
+    : null;
+  const memberDisplayName = currentProfileOverride?.name ||
+    currentMember?.name?.trim() ||
+    user?.displayName?.trim() ||
+    "Member";
+  const memberProfilePhotoURL = currentProfileOverride
+    ? currentProfileOverride.photoURL
+    : currentMember?.photoURL ?? userProfilePhotoURL ?? user?.photoURL ?? null;
 
   const summaryMemberProfiles = useMemo(
     () => (monthData?.members ?? []).map((member) => ({
@@ -778,9 +796,11 @@ function DashboardContent() {
         user={user}
         isAdmin={isAdmin}
         memberName={memberDisplayName}
+        profilePhotoURL={memberProfilePhotoURL}
         breadcrumbLabel={breadcrumbLabel}
         totalBalance={stats?.remainingBalance ?? null}
         onLogout={handleLogout}
+        onEditProfile={() => setProfileEditorOpen(true)}
         sidebarExpanded={sidebarExpanded}
         onOpenMobileNav={() => setMobileNavOpen(true)}
       />
@@ -794,6 +814,7 @@ function DashboardContent() {
         mobileOpen={mobileNavOpen}
         onToggleExpanded={() => setSidebarExpanded((expanded) => !expanded)}
         onCloseMobile={closeMobileNav}
+        onEditProfile={() => setProfileEditorOpen(true)}
         onNavigate={updateDestination}
       />
 
@@ -895,6 +916,20 @@ function DashboardContent() {
         )}
         </div>
       </main>
+      {profileEditorOpen ? (
+        <EditProfileModal
+          user={user}
+          initialName={memberDisplayName}
+          initialPhotoURL={memberProfilePhotoURL}
+          onClose={() => setProfileEditorOpen(false)}
+          onSaved={(name, photoURL) => {
+            setProfileOverride({ uid: user.uid, name, photoURL });
+            void refreshUserProfile().catch((error) => {
+              console.error("Could not refresh the signed-in profile:", error);
+            });
+          }}
+        />
+      ) : null}
     </div>
   );
 }
