@@ -1,7 +1,9 @@
+import { FieldValue } from "firebase-admin/firestore";
 import { getAdminAuth, getAdminFirestore } from "@/lib/firebase-admin";
 import { isInvalidIdTokenError, normalizeEmail } from "@/lib/auth-claims";
 import {
   createDefaultMembers,
+  formatMonthKey,
   isMemberActive,
   normalizeWhatsAppNumber,
   type Member,
@@ -315,6 +317,42 @@ async function mutateMember(
       trace.step = `queue update ${profileRef.path}`;
       transaction.update(profileRef, profilePatch);
     }
+
+    const auditAction = operation === "add"
+      ? "Member added"
+      : operation === "status"
+        ? "Member status changed"
+        : previousMember?.isAdmin !== nextMember?.isAdmin
+          ? nextMember?.isAdmin
+            ? "Admin access granted"
+            : "Admin access revoked"
+          : "Member details updated";
+    const memberLabel = nextMember?.name || previousMember?.name || "Member";
+    const auditSummary = operation === "add"
+      ? `Added ${memberLabel}${nextMember?.email ? ` (${nextMember.email})` : ""}.`
+      : operation === "status"
+        ? `${memberLabel} was marked ${nextMember?.status}.`
+        : auditAction === "Admin access granted" || auditAction === "Admin access revoked"
+          ? `${memberLabel} was ${nextMember?.isAdmin ? "promoted to" : "demoted from"} admin.`
+          : `Updated the profile for ${memberLabel}.`;
+    const activityRef = firestore.collection("activity_logs").doc();
+    const auditRef = firestore.collection("audit_logs").doc();
+    transaction.create(activityRef, {
+      id: activityRef.id,
+      action: auditAction,
+      details: auditSummary,
+      performedBy: callerEmail,
+      timestamp: new Date().toISOString(),
+    });
+    transaction.create(auditRef, {
+      action: auditAction.slice(0, 80),
+      category: "members",
+      actorEmail: callerEmail,
+      actorName: callerEmail,
+      summary: auditSummary.slice(0, 500),
+      monthKey: formatMonthKey(new Date()),
+      createdAt: FieldValue.serverTimestamp(),
+    });
     trace.step = "commit Admin SDK transaction";
   });
 }

@@ -169,7 +169,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return !accessDeniedReason;
   }, [accessDeniedReason]);
 
-  const accessLoading = Boolean(user && !membersReady);
+  const accessLoading = Boolean(user && !isSuperAdmin && !membersReady);
 
   useEffect(() => {
     let activeController: AbortController | null = null;

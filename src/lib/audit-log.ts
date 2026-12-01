@@ -1,6 +1,6 @@
-import { collection, doc, serverTimestamp, setDoc } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { auth } from "@/lib/firebase";
 import { AUDIT_CATEGORIES, type AuditLogInput } from "@/lib/audit-log-types";
+import { createIdempotencyKey } from "@/lib/idempotency";
 
 export { AUDIT_CATEGORIES } from "@/lib/audit-log-types";
 export type { AuditCategory, AuditLogEntry, AuditLogInput } from "@/lib/audit-log-types";
@@ -24,9 +24,6 @@ function reportAuditFailure(error?: unknown, path?: string): void {
         : "Audit event validation failed.";
   console.error("[audit-log] Failed to persist an audit event.", {
     path: path ?? null,
-    projectId: db.app.options.projectId ?? null,
-    databaseId: "(default)",
-    authAndFirestoreShareApp: auth.app === db.app,
     hasCurrentUser: Boolean(auth.currentUser),
     code,
     message,
@@ -58,16 +55,37 @@ export function recordAuditLog(entry: AuditLogInput): void {
       return;
     }
 
-    const auditRef = doc(collection(db, "audit_logs"));
-    void setDoc(auditRef, {
-      action,
-      category: entry.category,
-      actorEmail,
-      actorName,
-      summary,
-      monthKey: entry.monthKey,
-      createdAt: serverTimestamp(),
-    }).catch((error: unknown) => reportAuditFailure(error, auditRef.path));
+    if (!user) {
+      reportAuditFailure(new Error("An authenticated user is required."));
+      return;
+    }
+
+    void (async () => {
+      const response = await fetch("/api/mess-actions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${await user.getIdToken()}`,
+          "Content-Type": "application/json",
+          "X-Idempotency-Key": createIdempotencyKey(),
+        },
+        body: JSON.stringify({
+          action: "createAuditLog",
+          payload: { action, category: entry.category, summary, monthKey: entry.monthKey },
+        }),
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        const result: unknown = await response.json().catch(() => null);
+        const message = result &&
+          typeof result === "object" &&
+          !Array.isArray(result) &&
+          "error" in result &&
+          typeof result.error === "string"
+          ? result.error
+          : `Audit write failed with HTTP ${response.status}.`;
+        reportAuditFailure(new Error(message));
+      }
+    })().catch((error: unknown) => reportAuditFailure(error));
   } catch (error) {
     reportAuditFailure(error);
   }
