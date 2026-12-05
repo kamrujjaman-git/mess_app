@@ -8,6 +8,7 @@ interface SwipeableListItemProps {
     children: ReactNode;
     onEdit?: () => void;
     onDelete?: () => void;
+    disabled?: boolean;
     isExpanded?: boolean;
     editLabel?: string;
     deleteLabel?: string;
@@ -21,6 +22,7 @@ export function SwipeableListItem({
     children,
     onEdit,
     onDelete,
+    disabled = false,
     isExpanded = false,
     editLabel = "Edit",
     deleteLabel = "Delete",
@@ -32,10 +34,15 @@ export function SwipeableListItem({
     const [swipeOffset, setSwipeOffset] = useState(0);
 
     function handleDrag(_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) {
-        if (!isExpanded) setSwipeOffset(info.offset.x);
+        if (!disabled && !isExpanded) setSwipeOffset(info.offset.x);
     }
 
     function handleDragEnd(_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) {
+        if (disabled) {
+            setOpenSide(null);
+            setSwipeOffset(0);
+            return;
+        }
         if (isExpanded) {
             setOpenSide(null);
             setSwipeOffset(0);
@@ -78,6 +85,7 @@ export function SwipeableListItem({
     }
 
     function handleAction(action: "edit" | "delete") {
+        if (disabled) return;
         setOpenSide(null);
         setSwipeOffset(0);
         if (action === "edit") {
@@ -87,7 +95,7 @@ export function SwipeableListItem({
         }
     }
 
-    const showSwipeActions = !isExpanded && Math.abs(swipeOffset) > 4;
+    const showSwipeActions = !disabled && !isExpanded && Math.abs(swipeOffset) > 4;
 
     return (
         <div
@@ -130,10 +138,10 @@ export function SwipeableListItem({
             ) : null}
 
             <motion.div
-                drag={isExpanded ? false : "x"}
+                drag={disabled || isExpanded ? false : "x"}
                 dragConstraints={{
-                    left: onDelete ? -OPEN_OFFSET : 0,
-                    right: onEdit ? OPEN_OFFSET : 0,
+                    left: !disabled && onDelete ? -OPEN_OFFSET : 0,
+                    right: !disabled && onEdit ? OPEN_OFFSET : 0,
                 }}
                 dragElastic={0.1}
                 dragMomentum={false}

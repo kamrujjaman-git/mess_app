@@ -2,6 +2,7 @@
 
 import { Search, Funnel } from "lucide-react";
 import { PremiumDatePicker } from "@/components/ui/PremiumDatePicker";
+import { ThemedSelect } from "@/components/ui/ThemedSelect";
 
 export interface FilterOption {
     value: string;
@@ -83,53 +84,38 @@ export function SearchFilterBar({
             </div>
 
             <div className="grid gap-3 lg:grid-cols-4">
-                <label className="block text-xs font-semibold uppercase tracking-[0.16em] text-muted dark:text-muted">
-                    Month
-                    <select
+                <div className="block text-xs font-semibold uppercase tracking-[0.16em] text-muted dark:text-muted">
+                    <span>Month</span>
+                    <ThemedSelect
                         value={selectedMonth ?? ""}
-                        onChange={(event) => onMonthChange(event.target.value)}
-                        className="mt-2 w-full rounded-2xl border border-subtle bg-elevated/60 py-3 px-3 text-sm text-primary outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/30"
-                    >
-                        <option value="">All months</option>
-                        {monthOptions.map((option) => (
-                            <option key={option.value} value={option.value}>
-                                {option.label}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                        onChange={onMonthChange}
+                        options={[{ value: "", label: "All months" }, ...monthOptions]}
+                        ariaLabel="Month"
+                        className="mt-2"
+                    />
+                </div>
 
-                <label className="block text-xs font-semibold uppercase tracking-[0.16em] text-muted dark:text-muted">
-                    Member
-                    <select
+                <div className="block text-xs font-semibold uppercase tracking-[0.16em] text-muted dark:text-muted">
+                    <span>Member</span>
+                    <ThemedSelect
                         value={selectedMember ?? ""}
-                        onChange={(event) => onMemberChange(event.target.value)}
-                        className="mt-2 w-full rounded-2xl border border-subtle bg-elevated/60 py-3 px-3 text-sm text-primary outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/30"
-                    >
-                        <option value="">All members</option>
-                        {memberOptions.map((option) => (
-                            <option key={option.value} value={option.value}>
-                                {option.label}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                        onChange={onMemberChange}
+                        options={[{ value: "", label: "All members" }, ...memberOptions]}
+                        ariaLabel="Member"
+                        className="mt-2"
+                    />
+                </div>
 
-                <label className="block text-xs font-semibold uppercase tracking-[0.16em] text-muted dark:text-muted">
-                    Category
-                    <select
+                <div className="block text-xs font-semibold uppercase tracking-[0.16em] text-muted dark:text-muted">
+                    <span>Category</span>
+                    <ThemedSelect
                         value={selectedCategory ?? ""}
-                        onChange={(event) => onCategoryChange(event.target.value)}
-                        className="mt-2 w-full rounded-2xl border border-subtle bg-elevated/60 py-3 px-3 text-sm text-primary outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/30"
-                    >
-                        <option value="">All categories</option>
-                        {categoryOptions.map((option) => (
-                            <option key={option.value} value={option.value}>
-                                {option.label}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                        onChange={onCategoryChange}
+                        options={[{ value: "", label: "All categories" }, ...categoryOptions]}
+                        ariaLabel="Category"
+                        className="mt-2"
+                    />
+                </div>
 
                 <div className="grid gap-2">
                     <span className="block text-xs font-semibold uppercase tracking-[0.16em] text-muted dark:text-muted">

@@ -11,6 +11,7 @@ import { ActivityLog } from "./ActivityLog";
 import { CarryForwardModal } from "./CarryForwardModal";
 import { inputClass } from "./InlineActions";
 import { PremiumDatePicker } from "@/components/ui/PremiumDatePicker";
+import { ThemedSelect } from "@/components/ui/ThemedSelect";
 import type { AdminSection } from "./Sidebar";
 import { DashboardSectionHeader } from "./DashboardSectionHeader";
 import { getFirestoreWriteErrorMessage } from "@/lib/firestore-errors";
@@ -62,6 +63,45 @@ function getDefaultEntryDate(monthKey: string) {
   return today.slice(0, 7) === monthKey ? today : `${monthKey}-01`;
 }
 
+function CarryForwardControls({
+  selectedMonthKey,
+  members,
+}: {
+  selectedMonthKey: string;
+  members: Member[];
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+
+  return (
+    <>
+      <div className="clay-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div>
+          <h2 className="text-sm font-bold text-primary">Month-end balance transfer</h2>
+          <p className="mt-1 text-xs text-secondary">
+            Preview active members&apos; closing balances before carrying them into this month.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIsOpen(true)}
+          aria-haspopup="dialog"
+          className="clay-pill tactile-press inline-flex min-h-10 shrink-0 items-center justify-center gap-2 border border-brand bg-brand px-4 py-2 text-sm font-semibold text-brand-on-fill transition hover:bg-brand-hover"
+        >
+          <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+          Carry Forward Balance
+        </button>
+      </div>
+      {isOpen ? (
+        <CarryForwardModal
+          targetMonthKey={selectedMonthKey}
+          members={members}
+          onClose={() => setIsOpen(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
 export function AdminPanel({
   members,
   bills,
@@ -84,6 +124,7 @@ export function AdminPanel({
   const selectedSection = !isSuperAdmin && isMemberManagementSection
     ? "daily-meals"
     : requestedSection;
+  const showCarryForward = selectedSection === "all-members" || selectedSection === "activity-log";
 
   const [mealDate, setMealDate] = useState(`${selectedMonthKey}-01`);
   const [mealInputs, setMealInputs] = useState<Record<string, MemberMeals>>(
@@ -113,7 +154,6 @@ export function AdminPanel({
   const [billDraft, setBillDraft] = useState<BillInputDraft | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<Partial<Record<EntryFormKey, FormErrorState>>>({});
-  const [carryForwardOpen, setCarryForwardOpen] = useState(false);
   const inFlightSubmissionsRef = useRef(new Set<string>());
   const billInputs = billDraft ?? {
     houseRent: String(bills.houseRent || ""),
@@ -323,29 +363,8 @@ export function AdminPanel({
 
   return (
     <div className="space-y-4">
-      <div className="clay-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-        <div>
-          <h2 className="text-sm font-bold text-primary">Month-end balance transfer</h2>
-          <p className="mt-1 text-xs text-secondary">
-            Preview active members&apos; closing balances before carrying them into this month.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setCarryForwardOpen(true)}
-          aria-haspopup="dialog"
-          className="clay-pill tactile-press inline-flex min-h-10 shrink-0 items-center justify-center gap-2 border border-brand bg-brand px-4 py-2 text-sm font-semibold text-brand-on-fill transition hover:bg-brand-hover"
-        >
-          <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
-          Carry Forward Balance
-        </button>
-      </div>
-      {carryForwardOpen ? (
-        <CarryForwardModal
-          targetMonthKey={selectedMonthKey}
-          members={members}
-          onClose={() => setCarryForwardOpen(false)}
-        />
+      {showCarryForward ? (
+        <CarryForwardControls selectedMonthKey={selectedMonthKey} members={members} />
       ) : null}
       {selectedSection === "activity-log" ? (
         <ActivityLog />
@@ -584,24 +603,21 @@ export function AdminPanel({
             {selectedSection === "add-deposit" ? (
               <div id="admin-add-deposit" className="clay-card p-4 sm:p-6">
               <div className="space-y-3">
-                <label className="block space-y-1">
+                <div className="block space-y-1">
                   <span className="block text-xs font-medium text-secondary dark:text-secondary">Member</span>
-                  <select
+                  <ThemedSelect
                     value={selectedDepositMemberId}
-                    onChange={(e) => {
-                      setDepositMemberId(e.target.value);
+                    onChange={(value) => {
+                      setDepositMemberId(value);
                       clearFormError("deposit");
                     }}
-                    className={inputClass}
-                  >
-                    {members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                        {m.status === "inactive" ? " (Inactive)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={members.map((member) => ({
+                      value: member.id,
+                      label: `${member.name}${member.status === "inactive" ? " (Inactive)" : ""}`,
+                    }))}
+                    ariaLabel="Member"
+                  />
+                </div>
                 <label className="block space-y-1">
                   <span className="block text-xs font-medium text-secondary dark:text-secondary">Amount (৳)</span>
                   <input

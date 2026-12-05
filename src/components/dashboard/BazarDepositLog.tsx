@@ -34,6 +34,7 @@ import {
 import { InlineActions, inputClass } from "./InlineActions";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PremiumDatePicker } from "@/components/ui/PremiumDatePicker";
+import { ThemedSelect } from "@/components/ui/ThemedSelect";
 import { DeleteConfirmationModal } from "@/components/ui/DeleteConfirmationModal";
 import { useToast } from "@/components/ui/ToastProvider";
 import { SwipeableListItem } from "./SwipeableListItem";
@@ -559,19 +560,15 @@ export const BazarDepositLog = memo(function BazarDepositLog({
   function renderDepositEditor(entry: DepositEntry) {
     return (
       <div className="space-y-3">
-        <select
+        <ThemedSelect
           value={depositMemberId}
-          onChange={(event) => setDepositMemberId(event.target.value)}
-          className={inputClass}
+          onChange={setDepositMemberId}
+          options={members.map((member) => ({
+            value: member.id,
+            label: `${member.name}${member.status === "inactive" ? " (Inactive)" : ""}`,
+          }))}
           aria-label="Member"
-        >
-          {members.map((member) => (
-            <option key={member.id} value={member.id}>
-              {member.name}
-              {member.status === "inactive" ? " (Inactive)" : ""}
-            </option>
-          ))}
-        </select>
+        />
         <input
           type="number"
           onWheel={(event) => event.currentTarget.blur()}
@@ -763,8 +760,9 @@ export const BazarDepositLog = memo(function BazarDepositLog({
                           </div>
                         ) : (
                           <SwipeableListItem
-                            onEdit={() => startEditBazar(entry)}
-                            onDelete={() => requestDeleteEntry("bazar", entry.id)}
+                            disabled={!isAdmin}
+                            onEdit={isAdmin ? () => startEditBazar(entry) : undefined}
+                            onDelete={isAdmin ? () => requestDeleteEntry("bazar", entry.id) : undefined}
                             isExpanded={isExpanded}
                             editLabel="Edit bazar entry"
                             deleteLabel="Delete bazar entry"
@@ -940,8 +938,9 @@ export const BazarDepositLog = memo(function BazarDepositLog({
                           </div>
                         ) : (
                           <SwipeableListItem
-                            onEdit={() => startEditDeposit(entry)}
-                            onDelete={() => requestDeleteEntry("deposit", entry.id)}
+                            disabled={!isAdmin}
+                            onEdit={isAdmin ? () => startEditDeposit(entry) : undefined}
+                            onDelete={isAdmin ? () => requestDeleteEntry("deposit", entry.id) : undefined}
                             isExpanded={isExpanded}
                             editLabel="Edit deposit"
                             deleteLabel="Delete deposit"
