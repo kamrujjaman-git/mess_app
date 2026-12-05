@@ -1,7 +1,8 @@
 import { getAdminAuth, getAdminFirestore } from "@/lib/firebase-admin";
 import {
   consumeDepositEmailRateLimit,
-  sendDepositReceiptEmails,
+  resolveDepositReceiptRecipient,
+  sendDepositReceiptEmail,
   verifySmtpTransport,
   type DepositReceiptEmail,
 } from "@/lib/email";
@@ -18,7 +19,6 @@ const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 interface Authorization {
   uid: string;
-  activeRecipients: string[];
   members: Member[];
 }
 
@@ -31,28 +31,6 @@ class SendEmailError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function activeRecipientEmails(value: unknown): string[] {
-  const entries = Array.isArray(value)
-    ? value
-    : isRecord(value)
-      ? Object.values(value)
-      : [];
-  return [...new Set(entries.flatMap((entry) => {
-    if (!isRecord(entry) ||
-      entry.status === "inactive" ||
-      entry.status === "removed" ||
-      entry.active === false ||
-      entry.isBlocked === true ||
-      entry.isRemoved === true ||
-      typeof entry.email !== "string"
-    ) {
-      return [];
-    }
-    const email = entry.email.trim().toLowerCase();
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? [email] : [];
-  }))];
 }
 
 function parseDirectoryMembers(value: unknown, names?: unknown): Member[] {
@@ -152,7 +130,6 @@ async function authorizeRequest(request: Request): Promise<Authorization> {
 
   return {
     uid: decodedToken.uid,
-    activeRecipients: activeRecipientEmails(settings.members),
     members: parseDirectoryMembers(settings.members, settings.names),
   };
 }
@@ -231,6 +208,29 @@ async function queueDepositReceipt(
     return apiResponse({ ok: false, error: "The deposit receipt does not match a saved deposit." }, 409, "deposit-validation");
   }
 
+  const memberId = typeof savedDeposit?.memberId === "string" ? savedDeposit.memberId : undefined;
+  const recipient = resolveDepositReceiptRecipient(
+    authorization.members,
+    memberId,
+    receipt.memberName
+  );
+  if (!recipient) {
+    console.info("Deposit receipt email skipped.", {
+      skipped: true,
+      reason: "target_member_missing_email",
+      memberId: memberId ?? null,
+    });
+    return apiResponse({
+      ok: true,
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      skipped: true,
+      reason: "target_member_missing_email",
+      memberId: memberId ?? null,
+    }, 200, "target-member-missing-email");
+  }
+
   let limit: { allowed: boolean; retryAfterSeconds: number };
   try {
     limit = await consumeDepositEmailRateLimit(getAdminFirestore(), authorization.uid);
@@ -249,7 +249,7 @@ async function queueDepositReceipt(
       authorization.members,
       {
         id: depositId,
-        memberId: typeof savedDeposit?.memberId === "string" ? savedDeposit.memberId : undefined,
+        memberId,
         memberName: receipt.memberName,
         amount: receipt.amount,
         date: receipt.date,
@@ -268,8 +268,7 @@ async function queueDepositReceipt(
     );
   }
 
-  const recipients = authorization.activeRecipients;
-  const delivery = await sendDepositReceiptEmails(recipients, { ...receipt, currentBalance });
+  const delivery = await sendDepositReceiptEmail(recipient, { ...receipt, currentBalance });
   if (delivery.failed > 0) {
     return apiResponse({ ok: false, ...delivery }, 502, "email-delivery");
   }

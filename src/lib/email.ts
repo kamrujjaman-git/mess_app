@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import type { Firestore } from "firebase-admin/firestore";
+import type { Member } from "@/lib/mess";
 import { SUPER_ADMIN_EMAIL } from "@/lib/roles";
 
 const EMAIL_RATE_LIMIT = 10;
@@ -230,14 +231,28 @@ function getRecipientAddress(value: unknown): string {
   return "";
 }
 
-export async function sendDepositReceiptEmails(
-  recipients: string[],
+export function resolveDepositReceiptRecipient(
+  members: readonly Pick<Member, "id" | "name" | "email">[],
+  memberId: string | null | undefined,
+  memberName: string
+): string | null {
+  const memberById = memberId?.trim()
+    ? members.find((member) => member.id === memberId.trim())
+    : undefined;
+  const normalizedName = memberName.trim().toLowerCase();
+  const target = memberById ?? members.find(
+    (member) => member.name.trim().toLowerCase() === normalizedName
+  );
+  const email = target?.email.trim().toLowerCase() ?? "";
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+}
+
+export async function sendDepositReceiptEmail(
+  recipient: string,
   receipt: DepositReceiptEmail
 ): Promise<EmailDeliveryResult> {
-  const validRecipients = [...new Set(recipients
-    .map((recipient) => recipient.trim().toLowerCase())
-    .filter((recipient) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)))];
-  if (validRecipients.length === 0) {
+  const normalizedRecipient = recipient.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedRecipient)) {
     return { attempted: 0, sent: 0, failed: 0, errors: [] };
   }
 
@@ -246,9 +261,9 @@ export async function sendDepositReceiptEmails(
     const details = notConfiguredError();
     console.error("Deposit receipt email delivery failed.", details);
     return {
-      attempted: validRecipients.length,
+      attempted: 1,
       sent: 0,
-      failed: validRecipients.length,
+      failed: 1,
       errors: [{ recipient: null, ...details }],
     };
   }
@@ -258,65 +273,43 @@ export async function sendDepositReceiptEmails(
     const mailer = createSmtpTransporter(credentials);
     transporter = mailer;
     const template = buildReceipt(receipt);
-    const results = await Promise.allSettled(validRecipients.map(async (to) => {
-      const info = await mailer.sendMail({
-        from: { name: "Mess App", address: credentials.email },
-        replyTo: { name: "Mess App", address: SUPER_ADMIN_EMAIL },
-        to,
-        subject: template.subject,
-        text: template.text,
-        html: template.html,
-        headers: {
-          "X-Priority": "3",
-          "X-MSMail-Priority": "Normal",
-          Importance: "Normal",
-        },
-      });
-      const accepted = Array.isArray(info.accepted) && info.accepted.some((recipient: unknown) =>
-        getRecipientAddress(recipient) === to
-      );
-      if (!accepted) {
-        const response = typeof info.response === "string" ? info.response : "SMTP did not accept this recipient.";
-        const responseCode = Number(response.match(/^(\d{3})/)?.[1]);
-        const error = new Error(response);
-        Object.assign(error, {
-          code: "SMTP_RECIPIENT_REJECTED",
-          responseCode: Number.isFinite(responseCode) ? responseCode : null,
-          command: "RCPT TO",
-        });
-        throw error;
-      }
-    }));
-
-    const errors: EmailDeliveryError[] = [];
-    let sent = 0;
-    results.forEach((result, index) => {
-      if (result.status === "fulfilled") {
-        sent += 1;
-        return;
-      }
-      const details = getSmtpErrorDetails(result.reason, credentials.password);
-      const deliveryError = {
-        recipient: maskEmail(validRecipients[index]),
-        ...details,
-      };
-      errors.push(deliveryError);
-      console.error("Deposit receipt email delivery failed.", deliveryError);
+    const info = await mailer.sendMail({
+      from: { name: "Mess App", address: credentials.email },
+      replyTo: { name: "Mess App", address: SUPER_ADMIN_EMAIL },
+      to: normalizedRecipient,
+      subject: template.subject,
+      text: template.text,
+      html: template.html,
+      headers: {
+        "X-Priority": "3",
+        "X-MSMail-Priority": "Normal",
+        Importance: "Normal",
+      },
     });
-    return {
-      attempted: validRecipients.length,
-      sent,
-      failed: validRecipients.length - sent,
-      errors,
-    };
+    const accepted = Array.isArray(info.accepted) && info.accepted.some((value: unknown) =>
+      getRecipientAddress(value) === normalizedRecipient
+    );
+    if (!accepted) {
+      const response = typeof info.response === "string" ? info.response : "SMTP did not accept this recipient.";
+      const responseCode = Number(response.match(/^(\d{3})/)?.[1]);
+      const error = new Error(response);
+      Object.assign(error, {
+        code: "SMTP_RECIPIENT_REJECTED",
+        responseCode: Number.isFinite(responseCode) ? responseCode : null,
+        command: "RCPT TO",
+      });
+      throw error;
+    }
+    return { attempted: 1, sent: 1, failed: 0, errors: [] };
   } catch (error) {
     const details = getSmtpErrorDetails(error, credentials.password);
-    console.error("Deposit receipt email delivery could not be completed.", details);
+    const deliveryError = { recipient: maskEmail(normalizedRecipient), ...details };
+    console.error("Deposit receipt email delivery could not be completed.", deliveryError);
     return {
-      attempted: validRecipients.length,
+      attempted: 1,
       sent: 0,
-      failed: validRecipients.length,
-      errors: [{ recipient: null, ...details }],
+      failed: 1,
+      errors: [deliveryError],
     };
   } finally {
     transporter?.close();

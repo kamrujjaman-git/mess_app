@@ -20,7 +20,8 @@ import type { AuditCategory } from "@/lib/audit-log-types";
 import { isSuperAdminEmail } from "@/lib/roles";
 import { calculateDepositReceiptBalance } from "@/lib/deposit-receipt-balance";
 import {
-  sendDepositReceiptEmails,
+  resolveDepositReceiptRecipient,
+  sendDepositReceiptEmail,
   type EmailDeliveryResult,
 } from "@/lib/email";
 import { apiResponse, withApiObservability } from "@/lib/observability";
@@ -723,13 +724,13 @@ async function runOperationalAction(
       if (!isUpdate) {
         afterPrimaryWrite = async () => {
           const emailDeadline = Date.now() + DEPOSIT_EMAIL_TIMEOUT_MS;
-          const recipients = members
-            .filter((member) => member.active)
-            .map((member) => member.email.trim().toLowerCase())
-            .filter((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
-          const uniqueRecipients = [...new Set(recipients)];
-          if (uniqueRecipients.length === 0) {
-            console.warn("Deposit receipt emails were not sent because no active member has a valid email address.");
+          const recipient = resolveDepositReceiptRecipient(members, memberId, memberName);
+          if (!recipient) {
+            console.info("Deposit receipt email skipped.", {
+              skipped: true,
+              reason: "target_member_missing_email",
+              memberId: memberId || null,
+            });
             return;
           }
           const sendPromise = getCurrentMemberBalance(firestore, monthKey, members, {
@@ -739,7 +740,7 @@ async function runOperationalAction(
             amount,
             date,
             note,
-          }).then((currentBalance) => sendDepositReceiptEmails(uniqueRecipients, {
+          }).then((currentBalance) => sendDepositReceiptEmail(recipient, {
             memberName,
             amount,
             date,
@@ -751,9 +752,9 @@ async function runOperationalAction(
           const timeoutPromise = new Promise<EmailDeliveryResult>((resolve) => {
             timeoutId = setTimeout(
               () => resolve({
-                attempted: uniqueRecipients.length,
+                attempted: 1,
                 sent: 0,
-                failed: uniqueRecipients.length,
+                failed: 1,
                 errors: [{
                   recipient: null,
                   code: "SMTP_SEND_TIMEOUT",
@@ -779,7 +780,7 @@ async function runOperationalAction(
             if (timeoutId) clearTimeout(timeoutId);
           }
           if (delivery.failed > 0) {
-            console.error("Deposit receipt emails were not delivered to all active members.", {
+            console.error("Deposit receipt email was not delivered to the target member.", {
               attempted: delivery.attempted,
               sent: delivery.sent,
               failed: delivery.failed,
