@@ -1,4 +1,5 @@
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
+import { after } from "next/server";
 import { POST as deleteMember } from "@/app/api/delete-member/route";
 import { POST as manageMembers } from "@/app/api/manage-members/route";
 import { POST as syncMemberClaims } from "@/app/api/auth/claims/route";
@@ -282,8 +283,56 @@ async function writeWithLogs(
 ): Promise<void> {
   await firestore.runTransaction(async (transaction) => {
     await write(transaction);
-    appendActionLogs(transaction, firestore, actor, metadata);
   });
+  after(async () => {
+    try {
+      await writeActionLogs(firestore, actor, metadata);
+    } catch (error: unknown) {
+      const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
+      console.error("Could not write action logs after the primary update.", {
+        action: metadata.action,
+        code,
+      });
+    }
+  });
+}
+
+async function writeActionLogs(
+  firestore: Firestore,
+  actor: Actor,
+  metadata: ActionMetadata
+): Promise<void> {
+  const writes: Promise<unknown>[] = [];
+  if (metadata.writeActivity !== false) {
+    const activityRef = metadata.activityId
+      ? firestore.collection("activity_logs").doc(metadata.activityId)
+      : firestore.collection("activity_logs").doc();
+    writes.push(activityRef.create({
+      id: activityRef.id,
+      action: metadata.action.trim().slice(0, 120) || "Activity",
+      details: metadata.details.trim().slice(0, 2000) || "No details provided.",
+      performedBy: actor.email,
+      timestamp: new Date().toISOString(),
+    }));
+  }
+  if (metadata.writeAudit !== false) {
+    const auditRef = firestore.collection("audit_logs").doc();
+    writes.push(auditRef.create({
+      action: metadata.action.trim().slice(0, 80),
+      category: metadata.category,
+      actorEmail: actor.email,
+      actorName: actor.name.slice(0, 120),
+      summary: metadata.summary.trim().slice(0, 500),
+      monthKey: metadata.monthKey,
+      createdAt: FieldValue.serverTimestamp(),
+    }));
+  }
+  const results = await Promise.allSettled(writes);
+  const failures = results.filter((result) => result.status === "rejected");
+  if (failures.length > 0) {
+    const firstError = failures[0].status === "rejected" ? failures[0].reason : undefined;
+    throw firstError ?? new Error("One or more action logs could not be written.");
+  }
 }
 
 function makeMetadata(
@@ -509,7 +558,9 @@ async function runOperationalAction(
       const isUpdate = action === "updateBazarEntry";
       const entryId = isUpdate
         ? requiredDocumentId(payload.id, "bazar entry ID")
-        : firestore.collection(`months/${monthKey}/bazar`).doc().id;
+        : payload.id === undefined
+          ? firestore.collection(`months/${monthKey}/bazar`).doc().id
+          : requiredDocumentId(payload.id, "bazar entry ID");
       metadata = makeMetadata(
         isUpdate ? "Bazar Entry Updated" : "Bazar Entry Added",
         "bazar",
@@ -561,7 +612,9 @@ async function runOperationalAction(
       const isUpdate = action === "updateDepositEntry";
       const entryId = isUpdate
         ? requiredDocumentId(payload.id, "deposit entry ID")
-        : firestore.collection(`months/${monthKey}/deposits`).doc().id;
+        : payload.id === undefined
+          ? firestore.collection(`months/${monthKey}/deposits`).doc().id
+          : requiredDocumentId(payload.id, "deposit entry ID");
       metadata = makeMetadata(
         isUpdate ? "Deposit Updated" : "Deposit Added",
         "deposits",

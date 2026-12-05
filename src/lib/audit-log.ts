@@ -64,7 +64,7 @@ export function recordAuditLog(entry: AuditLogInput): void {
       const response = await fetch("/api/mess-actions", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${await user.getIdToken()}`,
+          Authorization: `Bearer ${await user.getIdToken(false)}`,
           "Content-Type": "application/json",
           "X-Idempotency-Key": createIdempotencyKey(),
         },

@@ -297,7 +297,7 @@ export function EditProfileModal({
       const response = await fetch("/api/profile", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${await user.getIdToken()}`,
+          Authorization: `Bearer ${await user.getIdToken(false)}`,
           "X-Idempotency-Key": createIdempotencyKey(),
         },
         body: formData,

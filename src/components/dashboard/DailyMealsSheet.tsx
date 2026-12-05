@@ -43,8 +43,10 @@ export const DailyMealsSheet = memo(function DailyMealsSheet({
     return recordsByDate;
   }, [records]);
   const [draftMeals, setDraftMeals] = useState<Record<string, Record<string, MemberMeals>>>({});
-  const [saving, setSaving] = useState(false);
-  const togglingMealCells = useRef<Record<string, boolean>>({});
+  const draftMealsRef = useRef(draftMeals);
+  const savesByDate = useRef<Record<string, Promise<void>>>({});
+  const pendingSavesByDate = useRef<Record<string, number>>({});
+  const cellVersions = useRef<Record<string, number>>({});
   const todayKey = getTodayDateString();
   function canEditRecord(recordDate: string) {
     return isAdmin && recordDate.startsWith(selectedMonthKey) && recordDate <= todayKey;
@@ -84,6 +86,14 @@ export const DailyMealsSheet = memo(function DailyMealsSheet({
     return record.meals[memberId]?.[field] ?? 0;
   }
 
+  function updateDraftMeals(
+    update: (previous: Record<string, Record<string, MemberMeals>>) => Record<string, Record<string, MemberMeals>>
+  ) {
+    const next = update(draftMealsRef.current);
+    draftMealsRef.current = next;
+    setDraftMeals(next);
+  }
+
   function handleMealToggleClick(
     event: MouseEvent<HTMLButtonElement>,
     record: DailyMealRecord,
@@ -95,17 +105,14 @@ export const DailyMealsSheet = memo(function DailyMealsSheet({
     void toggleMealCell(record, member, field);
   }
 
-  async function toggleMealCell(record: DailyMealRecord, member: Member, field: keyof MemberMeals) {
+  function toggleMealCell(record: DailyMealRecord, member: Member, field: keyof MemberMeals) {
     if (!canEditCell(record.date)) return;
 
     const toggleKey = `${record.date}:${member.id}:${field}`;
-    if (togglingMealCells.current[toggleKey]) return;
-    togglingMealCells.current[toggleKey] = true;
-
     const memberId = member.id;
-    const currentValue = getDraftMealValue(record, memberId, field) ?? 0;
+    const currentDraft = draftMealsRef.current[record.date] ?? {};
+    const currentValue = currentDraft[memberId]?.[field] ?? record.meals[memberId]?.[field] ?? 0;
     const nextValue = currentValue > 0 ? 0 : 1;
-    const currentDraft = draftMeals[record.date] ?? {};
     const nextDraft = {
       ...currentDraft,
       [memberId]: {
@@ -114,45 +121,50 @@ export const DailyMealsSheet = memo(function DailyMealsSheet({
       },
     } as Record<string, MemberMeals>;
 
-    setDraftMeals((prev) => ({ ...prev, [record.date]: nextDraft }));
+    updateDraftMeals((previous) => ({ ...previous, [record.date]: nextDraft }));
     onOptimisticToggle?.(record.date, memberId, field, nextValue === 1);
 
-    if (!onEdit) {
-      togglingMealCells.current[toggleKey] = false;
-      return;
-    }
+    if (!onEdit) return;
 
-    const mergedMeals = {
-      ...record.meals,
-      ...Object.fromEntries(Object.entries(nextDraft).map(([id, meals]) => [id, meals])),
-    } as Record<string, MemberMeals>;
+    const version = (cellVersions.current[toggleKey] ?? 0) + 1;
+    cellVersions.current[toggleKey] = version;
+    pendingSavesByDate.current[record.date] = (pendingSavesByDate.current[record.date] ?? 0) + 1;
 
-    setSaving(true);
-    try {
-      await onEdit(record.date, mergedMeals);
-      setDraftMeals((previous) => {
-        const next = { ...previous };
-        delete next[record.date];
-        return next;
-      });
-      toast.success("Meal sheet updated.");
-    } catch (error) {
+    const previousSave = savesByDate.current[record.date] ?? Promise.resolve();
+    const save = previousSave.catch(() => {}).then(() => {
+      const latestDraft = draftMealsRef.current[record.date] ?? {};
+      const latestMeals = {
+        ...record.meals,
+        ...Object.fromEntries(Object.entries(latestDraft).map(([id, meals]) => [id, meals])),
+      } as Record<string, MemberMeals>;
+      return onEdit(record.date, latestMeals);
+    });
+    const trackedSave = save.catch((error: unknown) => {
       console.error("Firestore Save Error:", error);
-      setDraftMeals((previous) => {
-        const next = { ...previous };
-        if (Object.keys(currentDraft).length > 0) {
-          next[record.date] = currentDraft;
-        } else {
-          delete next[record.date];
-        }
-        return next;
-      });
-      onOptimisticToggle?.(record.date, memberId, field, currentValue > 0);
+      if (cellVersions.current[toggleKey] === version) {
+        updateDraftMeals((previous) => {
+          const dateDraft = { ...(previous[record.date] ?? {}) };
+          const memberDraft = { ...(dateDraft[memberId] ?? record.meals[memberId] ?? { breakfast: 0, lunch: 0, dinner: 0 }) };
+          memberDraft[field] = currentValue;
+          dateDraft[memberId] = memberDraft;
+          return { ...previous, [record.date]: dateDraft };
+        });
+        onOptimisticToggle?.(record.date, memberId, field, currentValue > 0);
+      }
       toast.error(getFirestoreWriteErrorMessage(error, "Failed to save meal selection. Please try again."));
-    } finally {
-      setSaving(false);
-      togglingMealCells.current[toggleKey] = false;
-    }
+    }).finally(() => {
+      pendingSavesByDate.current[record.date] -= 1;
+      if (pendingSavesByDate.current[record.date] === 0) {
+        delete pendingSavesByDate.current[record.date];
+        delete savesByDate.current[record.date];
+        updateDraftMeals((previous) => {
+          const next = { ...previous };
+          delete next[record.date];
+          return next;
+        });
+      }
+    });
+    savesByDate.current[record.date] = trackedSave;
   }
 
   return (
@@ -228,7 +240,6 @@ export const DailyMealsSheet = memo(function DailyMealsSheet({
                               <button
                                 type="button"
                                 onClick={(event) => handleMealToggleClick(event, record, member, field)}
-                                disabled={saving}
                                 className={`clay-pill mx-auto flex h-10 min-w-10 cursor-pointer items-center justify-center border px-2 text-[11px] font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${isActive
                                   ? "border-brand bg-brand text-brand-on-fill shadow-sm"
                                   : "border-subtle bg-surface text-secondary hover:border-brand hover:bg-kpi-sage"
@@ -281,7 +292,6 @@ export const DailyMealsSheet = memo(function DailyMealsSheet({
                             key={field}
                             type="button"
                             onClick={(event) => handleMealToggleClick(event, record, member, field)}
-                            disabled={saving}
                             className={`clay-pill h-10 min-w-10 cursor-pointer border px-2 text-[11px] font-semibold transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${isActive
                               ? "border-brand bg-brand text-brand-on-fill"
                               : "border-subtle bg-surface text-secondary hover:border-brand hover:bg-kpi-sage"

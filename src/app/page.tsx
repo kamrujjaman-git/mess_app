@@ -69,7 +69,7 @@ export default function LoginPage() {
     }
   }
 
-  if (loading || accessLoading) {
+  if (loading || sessionLoading || accessLoading) {
     return (
       <div className="flex flex-1 items-center justify-center min-h-screen">
         <Loader2 className="h-8 w-8 animate-spin text-brand" />

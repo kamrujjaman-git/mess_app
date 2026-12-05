@@ -29,6 +29,8 @@ import {
   type DailyMealRecord,
   type MemberMeals,
   type Member,
+  type BazarEntry,
+  type DepositEntry,
   type MonthBills,
   type BillField,
 } from "@/lib/mess";
@@ -88,7 +90,7 @@ function formatNotificationDate(date: string): string {
 }
 
 async function notifyByEmail(
-  user: { getIdToken: () => Promise<string> } | null,
+  user: { getIdToken: (forceRefresh?: boolean) => Promise<string> } | null,
   recipients: Member[],
   createPayload: (member: Member) => EmailNotificationPayload
 ): Promise<void> {
@@ -96,18 +98,15 @@ async function notifyByEmail(
     (member) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(member.email.trim())
   );
   if (validRecipients.length === 0) {
-    if (recipients.length > 0) {
-      toast.error("Entry saved, but no selected recipient has a valid email address.");
-    }
     return;
   }
   if (!user) {
-    toast.error("Entry saved, but email notifications could not be authenticated.");
+    console.error("Deposit email notification skipped because no signed-in user is available.");
     return;
   }
 
   try {
-    const idToken = await user.getIdToken();
+    const idToken = await user.getIdToken(false);
     const results = await Promise.allSettled(validRecipients.map(async (member) => {
       const response = await fetch("/api/send-email", {
         method: "POST",
@@ -146,13 +145,9 @@ async function notifyByEmail(
     );
     if (failedRecipients.length > 0) {
       console.error("Background email notifications failed for:", failedRecipients);
-      toast.error(
-        `Entry saved, but email delivery failed for ${failedRecipients.join(", ")}.`
-      );
     }
   } catch (error) {
     console.error("Background email notification failed:", error);
-    toast.error("Entry saved, but email notifications could not be delivered.");
   }
 }
 
@@ -282,7 +277,7 @@ function DashboardContent() {
     const controller = new AbortController();
     void (async () => {
       try {
-        const idToken = await user.getIdToken();
+        const idToken = await user.getIdToken(false);
         const response = await fetch("/api/member-avatars", {
           headers: { Authorization: `Bearer ${idToken}` },
           cache: "no-store",
@@ -499,14 +494,36 @@ function DashboardContent() {
 
   const handleSaveMeals = useCallback(
     async (date: string, meals: Record<string, MemberMeals>) => {
-      await saveDailyMeals(
-        monthKey,
-        { date, meals },
-        user?.email || "System"
-      );
+      const previousRecord = monthData?.dailyMeals.find((record) => record.date === date);
       upsertMealsInLocalState(date, meals);
+      try {
+        await saveDailyMeals(
+          monthKey,
+          { date, meals },
+          user?.email || "System"
+        );
+      } catch (error) {
+        if (previousRecord) {
+          setMonthData((previous) => previous
+            ? {
+                ...previous,
+                dailyMeals: previous.dailyMeals.map((record) =>
+                  record.date === date ? previousRecord : record
+                ),
+              }
+            : previous);
+        } else {
+          setMonthData((previous) => previous
+            ? {
+                ...previous,
+                dailyMeals: previous.dailyMeals.filter((record) => record.date !== date),
+              }
+            : previous);
+        }
+        throw error;
+      }
     },
-    [monthKey, upsertMealsInLocalState, user?.email]
+    [monthData, monthKey, upsertMealsInLocalState, user]
   );
 
   const handleEditMeals = useCallback(
@@ -523,56 +540,64 @@ function DashboardContent() {
 
   const handleAddBazar = useCallback(
     async (date: string, amount: number, description: string, buyerIds: string[] = []) => {
-      await addBazarEntry(
-        monthKey,
-        { date, amount, description, buyerIds },
-        user?.email || "System"
-      );
-      const buyers = buyerIds
-        .map((id) => members.find((member) => member.id === id))
-        .filter((member): member is Member => Boolean(member));
-      void notifyByEmail(user, buyers, (buyer) => ({
-        type: "bazar",
-        recipientName: buyer.name,
-        amount,
-        ...(buyerIds.length > 1 ? { shareAmount: amount / buyerIds.length } : {}),
-        date: formatNotificationDate(date),
-        category: "Bazar",
-        items: description.trim() || "Bazar expense",
-        note: "",
-        recordedBy: user?.displayName || user?.email || "Mess administrator",
-        monthLabel: formatMonthLabel(date.slice(0, 7)),
-      }));
+      const id = crypto.randomUUID();
+      const optimisticEntry: BazarEntry = { id, date, amount, description, buyerIds };
+      setMonthData((previous) => previous
+        ? {
+            ...previous,
+            bazar: [optimisticEntry, ...previous.bazar].sort((a, b) => b.date.localeCompare(a.date)),
+          }
+        : previous);
+      try {
+        await addBazarEntry(
+          monthKey,
+          { date, amount, description, buyerIds },
+          user?.email || "System",
+          id
+        );
+      } catch (error) {
+        setMonthData((previous) => previous
+          ? { ...previous, bazar: previous.bazar.filter((entry) => entry.id !== id) }
+          : previous);
+        throw error;
+      }
     },
-    [members, monthKey, user]
+    [monthKey, user]
   );
 
   const handleEditBazar = useCallback(
     async (id: string, entry: { date: string; amount: number; description: string; buyerIds?: string[]; buyerId?: string | null }) => {
-      await updateBazarEntry(
-        monthKey,
-        id,
-        entry,
-        user?.email || "System"
-      );
-      const buyerIds = entry.buyerIds ?? (entry.buyerId ? [entry.buyerId] : []);
-      const buyers = buyerIds
-        .map((buyerId) => members.find((member) => member.id === buyerId))
-        .filter((member): member is Member => Boolean(member));
-      void notifyByEmail(user, buyers, (buyer) => ({
-        type: "bazar",
-        recipientName: buyer.name,
-        amount: entry.amount,
-        ...(buyerIds.length > 1 ? { shareAmount: entry.amount / buyerIds.length } : {}),
-        date: formatNotificationDate(entry.date),
-        category: "Bazar",
-        items: entry.description.trim() || "Bazar expense",
-        note: "",
-        recordedBy: user?.displayName || user?.email || "Mess administrator",
-        monthLabel: formatMonthLabel(entry.date.slice(0, 7)),
-      }));
+      const previousEntry = monthData?.bazar.find((candidate) => candidate.id === id);
+      setMonthData((previous) => previous
+        ? {
+            ...previous,
+            bazar: previous.bazar.map((candidate) =>
+              candidate.id === id ? { ...candidate, ...entry, id } : candidate
+            ).sort((a, b) => b.date.localeCompare(a.date)),
+          }
+        : previous);
+      try {
+        await updateBazarEntry(
+          monthKey,
+          id,
+          entry,
+          user?.email || "System"
+        );
+      } catch (error) {
+        if (previousEntry) {
+          setMonthData((previous) => previous
+            ? {
+                ...previous,
+                bazar: previous.bazar.map((candidate) =>
+                  candidate.id === id ? previousEntry : candidate
+                ),
+              }
+            : previous);
+        }
+        throw error;
+      }
     },
-    [members, monthKey, user]
+    [monthData, monthKey, user]
   );
 
   const handleAddDeposit = useCallback(
@@ -583,17 +608,27 @@ function DashboardContent() {
       date: string,
       note: string
     ) => {
-      await addDepositEntry(
-        monthKey,
-        {
-          memberId,
-          memberName,
-          amount,
-          date,
-          note,
-        },
-        user?.email || "System"
-      );
+      const id = crypto.randomUUID();
+      const optimisticEntry: DepositEntry = { id, memberId, memberName, amount, date, note };
+      setMonthData((previous) => previous
+        ? {
+            ...previous,
+            deposits: [optimisticEntry, ...previous.deposits].sort((a, b) => b.date.localeCompare(a.date)),
+          }
+        : previous);
+      try {
+        await addDepositEntry(
+          monthKey,
+          { memberId, memberName, amount, date, note },
+          user?.email || "System",
+          id
+        );
+      } catch (error) {
+        setMonthData((previous) => previous
+          ? { ...previous, deposits: previous.deposits.filter((entry) => entry.id !== id) }
+          : previous);
+        throw error;
+      }
       const recipient = members.find((member) => member.id === memberId);
       void notifyByEmail(user, recipient ? [recipient] : [], () => {
         const summary = stats?.members.find((member) => member.id === memberId);
@@ -634,54 +669,113 @@ function DashboardContent() {
         note: string;
       }
     ) => {
-      await updateDepositEntry(
-        monthKey,
-        id,
-        entry,
-        user?.email || "System"
-      );
-      const recipient = members.find((member) =>
-          member.id === entry.memberId ||
-          (!entry.memberId && member.name === entry.memberName)
+      const previousEntry = monthData?.deposits.find((candidate) => candidate.id === id);
+      setMonthData((previous) => previous
+        ? {
+            ...previous,
+            deposits: previous.deposits.map((candidate) =>
+              candidate.id === id ? { ...candidate, ...entry, id } : candidate
+            ).sort((a, b) => b.date.localeCompare(a.date)),
+          }
+        : previous);
+      try {
+        await updateDepositEntry(
+          monthKey,
+          id,
+          entry,
+          user?.email || "System"
         );
-      void notifyByEmail(user, recipient ? [recipient] : [], () => ({
-        type: "deposit",
-        recipientName: entry.memberName,
-        amount: entry.amount,
-        date: formatNotificationDate(entry.date),
-        category: "Deposit",
-        items: "",
-        note: entry.note.trim(),
-        recordedBy: user?.displayName || user?.email || "Mess administrator",
-        monthLabel: formatMonthLabel(entry.date.slice(0, 7)),
-      }));
+      } catch (error) {
+        if (previousEntry) {
+          setMonthData((previous) => previous
+            ? {
+                ...previous,
+                deposits: previous.deposits.map((candidate) =>
+                  candidate.id === id ? previousEntry : candidate
+                ),
+              }
+            : previous);
+        }
+        throw error;
+      }
     },
-    [members, monthKey, user]
+    [monthData, monthKey, user]
   );
 
   const handleUpdateBills = useCallback(
     async (bills: MonthBills) => {
-      await updateMonthBills(monthKey, bills);
+      const previousBills = monthData?.bills;
+      setMonthData((previous) => previous ? { ...previous, bills } : previous);
+      try {
+        await updateMonthBills(monthKey, bills);
+      } catch (error) {
+        if (previousBills) {
+          setMonthData((previous) => previous ? { ...previous, bills: previousBills } : previous);
+        }
+        throw error;
+      }
     },
-    [monthKey]
+    [monthData, monthKey]
   );
 
   const handleEditBill = useCallback(
     async (field: BillField, value: number) => {
-      await updateBillField(monthKey, field, value);
+      const previousBills = monthData?.bills;
+      setMonthData((previous) => previous
+        ? { ...previous, bills: { ...previous.bills, [field]: value } }
+        : previous);
+      try {
+        await updateBillField(monthKey, field, value);
+      } catch (error) {
+        if (previousBills) {
+          setMonthData((previous) => previous ? { ...previous, bills: previousBills } : previous);
+        }
+        throw error;
+      }
     },
-    [monthKey]
+    [monthData, monthKey]
   );
 
   const handleDeleteBill = useCallback(
     async (field: BillField) => {
-      await deleteBillField(monthKey, field);
+      const previousBills = monthData?.bills;
+      setMonthData((previous) => previous
+        ? { ...previous, bills: { ...previous.bills, [field]: 0 } }
+        : previous);
+      try {
+        await deleteBillField(monthKey, field);
+      } catch (error) {
+        if (previousBills) {
+          setMonthData((previous) => previous ? { ...previous, bills: previousBills } : previous);
+        }
+        throw error;
+      }
     },
-    [monthKey]
+    [monthData, monthKey]
   );
 
   const handleAddMember = useCallback(async (name: string, email: string, whatsAppNumber?: string) => {
-    await addMember(name, email, whatsAppNumber);
+    const id = crypto.randomUUID();
+    const optimisticMember: Member = {
+      id,
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      status: "active",
+      active: true,
+      isAdmin: false,
+      whatsAppNumber: String(whatsAppNumber ?? "").trim(),
+    };
+    setMonthData((previous) => previous
+      ? { ...previous, members: [...previous.members, optimisticMember] }
+      : previous);
+    try {
+      await addMember(name, email, whatsAppNumber, id);
+    } catch (error) {
+      setMonthData((previous) => previous
+        ? { ...previous, members: previous.members.filter((member) => member.id !== id) }
+        : previous);
+      throw error;
+    }
   }, []);
 
   const handleUpdateMember = useCallback(
@@ -697,45 +791,122 @@ function DashboardContent() {
         );
       }
 
-      await updateMember(member);
+      const previousMember = monthData?.members.find((candidate) => candidate.id === member.id);
+      setMonthData((previous) => previous
+        ? {
+            ...previous,
+            members: previous.members.map((candidate) =>
+              candidate.id === member.id ? member : candidate
+            ),
+          }
+        : previous);
+      try {
+        await updateMember(member);
+      } catch (error) {
+        if (previousMember) {
+          setMonthData((previous) => previous
+            ? {
+                ...previous,
+                members: previous.members.map((candidate) =>
+                  candidate.id === member.id ? previousMember : candidate
+                ),
+              }
+            : previous);
+        }
+        throw error;
+      }
     },
-    [members, isSuperAdmin]
+    [members, isSuperAdmin, monthData]
   );
 
   const handleDeleteMember = useCallback(
     async (memberId: string) => {
-      await deleteMember(memberId);
+      const previousMember = monthData?.members.find((candidate) => candidate.id === memberId);
+      setMonthData((previous) => previous
+        ? { ...previous, members: previous.members.filter((member) => member.id !== memberId) }
+        : previous);
+      try {
+        await deleteMember(memberId);
+      } catch (error) {
+        if (previousMember) {
+          setMonthData((previous) => previous
+            ? { ...previous, members: [...previous.members, previousMember] }
+            : previous);
+        }
+        throw error;
+      }
     },
-    []
+    [monthData]
   );
 
   const handleSetMemberStatus = useCallback(
     async (memberId: string, status: Member["status"]) => {
-      await setMemberStatus(memberId, status);
+      const previousMember = monthData?.members.find((candidate) => candidate.id === memberId);
+      setMonthData((previous) => previous
+        ? {
+            ...previous,
+            members: previous.members.map((member) => member.id === memberId
+              ? { ...member, status, active: status === "active", isRemoved: status === "removed" }
+              : member),
+          }
+        : previous);
+      try {
+        await setMemberStatus(memberId, status);
+      } catch (error) {
+        if (previousMember) {
+          setMonthData((previous) => previous
+            ? {
+                ...previous,
+                members: previous.members.map((member) =>
+                  member.id === memberId ? previousMember : member
+                ),
+              }
+            : previous);
+        }
+        throw error;
+      }
     },
-    []
+    [monthData]
   );
 
   const handleDeleteBazar = useCallback(
     async (id: string) => {
-      await deleteBazarEntry(
-        monthKey,
-        id,
-        user?.email || "System"
-      );
+      const previousEntry = monthData?.bazar.find((candidate) => candidate.id === id);
+      setMonthData((previous) => previous
+        ? { ...previous, bazar: previous.bazar.filter((entry) => entry.id !== id) }
+        : previous);
+      try {
+        await deleteBazarEntry(monthKey, id, user?.email || "System");
+      } catch (error) {
+        if (previousEntry) {
+          setMonthData((previous) => previous
+            ? { ...previous, bazar: [...previous.bazar, previousEntry] }
+            : previous);
+        }
+        throw error;
+      }
     },
-    [monthKey, user]
+    [monthData, monthKey, user]
   );
 
   const handleDeleteDeposit = useCallback(
     async (id: string) => {
-      await deleteDepositEntry(
-        monthKey,
-        id,
-        user?.email || "System"
-      );
+      const previousEntry = monthData?.deposits.find((candidate) => candidate.id === id);
+      setMonthData((previous) => previous
+        ? { ...previous, deposits: previous.deposits.filter((entry) => entry.id !== id) }
+        : previous);
+      try {
+        await deleteDepositEntry(monthKey, id, user?.email || "System");
+      } catch (error) {
+        if (previousEntry) {
+          setMonthData((previous) => previous
+            ? { ...previous, deposits: [...previous.deposits, previousEntry] }
+            : previous);
+        }
+        throw error;
+      }
     },
-    [monthKey, user]
+    [monthData, monthKey, user]
   );
 
   const handleLogout = useCallback(async () => {
@@ -814,7 +985,6 @@ function DashboardContent() {
         mobileOpen={mobileNavOpen}
         onToggleExpanded={() => setSidebarExpanded((expanded) => !expanded)}
         onCloseMobile={closeMobileNav}
-        onEditProfile={() => setProfileEditorOpen(true)}
         onNavigate={updateDestination}
       />
 

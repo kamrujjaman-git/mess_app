@@ -270,19 +270,25 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       toast.error("Please select at least one buyer for this bazar entry.");
       return;
     }
+    const submittedEntry = {
+      date: bazarDate,
+      amount,
+      description: bazarDesc,
+      buyerIds: bazarBuyerIds,
+    };
     setSaving(id);
+    setEditingBazarId(null);
+    setBazarBuyerIds([]);
     try {
-      await onEditBazar(id, {
-        date: bazarDate,
-        amount,
-        description: bazarDesc,
-        buyerIds: bazarBuyerIds,
-      });
-      setEditingBazarId(null);
-      setBazarBuyerIds([]);
+      await onEditBazar(id, submittedEntry);
       toast.success("Bazar log saved successfully.");
     } catch (error) {
       console.error("Update bazar log failed:", error);
+      setEditingBazarId(id);
+      setBazarDate(submittedEntry.date);
+      setBazarAmount(String(submittedEntry.amount));
+      setBazarDesc(submittedEntry.description);
+      setBazarBuyerIds(submittedEntry.buyerIds);
       toast.error(getFirestoreWriteErrorMessage(error, "Failed to save bazar log. Please try again."));
     } finally {
       setSaving(null);
@@ -313,19 +319,25 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       toast.error("Please enter a valid deposit amount and member.");
       return;
     }
+    const submittedEntry = {
+      memberId: member.id,
+      memberName: member.name,
+      amount,
+      date: depositDate,
+      note: depositNote,
+    };
     setSaving(id);
+    setEditingDepositId(null);
     try {
-      await onEditDeposit(id, {
-        memberId: member.id,
-        memberName: member.name,
-        amount,
-        date: depositDate,
-        note: depositNote,
-      });
-      setEditingDepositId(null);
+      await onEditDeposit(id, submittedEntry);
       toast.success("Deposit saved successfully.");
     } catch (error) {
       console.error("Update deposit failed:", error);
+      setEditingDepositId(id);
+      setDepositMemberId(submittedEntry.memberId);
+      setDepositAmount(String(submittedEntry.amount));
+      setDepositDate(submittedEntry.date);
+      setDepositNote(submittedEntry.note);
       toast.error(getFirestoreWriteErrorMessage(error, "Failed to save deposit. Please try again."));
     } finally {
       setSaving(null);
@@ -343,12 +355,14 @@ export const BazarDepositLog = memo(function BazarDepositLog({
     if (!onEditBill) return;
     const value = Math.round(parseFloat(billValue) || 0);
     setSaving(field);
+    setEditingBillField(null);
     try {
       await onEditBill(field, value);
-      setEditingBillField(null);
       toast.success(`${BILL_LABELS[field]} updated successfully.`);
     } catch (error) {
       console.error("Update bill failed:", error);
+      setEditingBillField(field);
+      setBillValue(String(bills[field] || ""));
       toast.error(getFirestoreWriteErrorMessage(error, `Failed to update ${BILL_LABELS[field]}. Please try again.`));
     } finally {
       setSaving(null);
@@ -358,12 +372,13 @@ export const BazarDepositLog = memo(function BazarDepositLog({
   async function handleDeleteBill() {
     if (!onDeleteBill || !billPendingDelete) return;
     const field = billPendingDelete;
+    setBillPendingDelete(null);
     try {
       await onDeleteBill(field);
-      setBillPendingDelete(null);
       toast.success(`${BILL_LABELS[field]} cleared successfully.`);
     } catch (error) {
       console.error("Delete bill failed:", error);
+      setBillPendingDelete(field);
       toast.error(getFirestoreWriteErrorMessage(error, `Failed to clear ${BILL_LABELS[field]}. Please try again.`));
     }
   }

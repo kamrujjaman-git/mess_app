@@ -121,14 +121,20 @@ export function ManageMembers({
       return;
     }
     setSaving("add");
+    const submittedName = newName;
+    const submittedEmail = newEmail;
+    const submittedWhatsAppNumber = normalizeWhatsAppNumber(newWhatsAppNumber);
+    setNewName("");
+    setNewEmail("");
+    setNewWhatsAppNumber("");
     try {
-      await onAddMember(newName, newEmail, normalizeWhatsAppNumber(newWhatsAppNumber));
-      setNewName("");
-      setNewEmail("");
-      setNewWhatsAppNumber("");
+      await onAddMember(submittedName, submittedEmail, submittedWhatsAppNumber);
       toast.success("Member added successfully.");
     } catch (error) {
       console.error("Add member failed:", error);
+      setNewName((current) => current || submittedName);
+      setNewEmail((current) => current || submittedEmail);
+      setNewWhatsAppNumber((current) => current || submittedWhatsAppNumber);
       toast.error("Failed to add member. Please try again.");
     } finally {
       setSaving(null);
@@ -148,15 +154,15 @@ export function ManageMembers({
       return;
     }
     setSaving(member.id);
+    const updatedMember = {
+      ...member,
+      name: editName,
+      email: editEmail,
+      whatsAppNumber: normalizeWhatsAppNumber(editWhatsAppNumber),
+    };
+    setEditingId(null);
     try {
-      const updatedMember = {
-        ...member,
-        name: editName,
-        email: editEmail,
-        whatsAppNumber: normalizeWhatsAppNumber(editWhatsAppNumber),
-      };
       await onUpdateMember(updatedMember);
-      setEditingId(null);
       const accessChanged =
         member.email.trim().toLowerCase() !== updatedMember.email.trim().toLowerCase() ||
         member.status !== updatedMember.status ||
@@ -168,6 +174,7 @@ export function ManageMembers({
       toast.success("Member updated successfully.");
     } catch (error) {
       console.error("Update member failed:", error);
+      setEditingId(member.id);
       toast.error("Failed to update member. Please try again.");
     } finally {
       setSaving(null);

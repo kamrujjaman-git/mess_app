@@ -107,7 +107,7 @@ async function postMessAction(
   const response = await fetch("/api/mess-actions", {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${await user.getIdToken()}`,
+      Authorization: `Bearer ${await user.getIdToken(false)}`,
       "Content-Type": "application/json",
       "X-Idempotency-Key": createIdempotencyKey(),
     },
@@ -271,10 +271,11 @@ export function subscribeToMembers(
 export async function addMember(
   name: string,
   email: string,
-  whatsAppNumber?: string
+  whatsAppNumber?: string,
+  id = crypto.randomUUID()
 ): Promise<Member> {
   const newMember: Member = {
-    id: crypto.randomUUID(),
+    id,
     name: name.trim(),
     email: email.trim().toLowerCase(),
     status: "active",
@@ -418,13 +419,15 @@ function normalizeBazarBuyerIds(entry: Omit<BazarEntry, "id">): string[] {
 export async function addBazarEntry(
   monthKey: string,
   entry: Omit<BazarEntry, "id">,
-  performedBy?: string
+  performedBy?: string,
+  id = crypto.randomUUID()
 ): Promise<void> {
   assertEntryDate(monthKey, entry.date);
   assertPositiveAmount(entry.amount);
   const buyerIds = normalizeBazarBuyerIds(entry);
   await postMessAction("addBazarEntry", {
     monthKey,
+    id,
     entry: { ...entry, buyerIds, buyerId: buyerIds[0] ?? null },
     performedBy,
   });
@@ -489,11 +492,12 @@ export async function applyCarryForwardBalances(
 export async function addDepositEntry(
   monthKey: string,
   entry: Omit<DepositEntry, "id">,
-  performedBy?: string
+  performedBy?: string,
+  id = crypto.randomUUID()
 ): Promise<void> {
   assertEntryDate(monthKey, entry.date);
   assertPositiveAmount(entry.amount);
-  await postMessAction("addDepositEntry", { monthKey, entry, performedBy });
+  await postMessAction("addDepositEntry", { monthKey, id, entry, performedBy });
 }
 
 export async function updateDepositEntry(

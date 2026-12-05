@@ -91,7 +91,7 @@ async function postSessionToken(
 
 async function syncSessionCookie(user: User, signal: AbortSignal): Promise<void> {
   const initialSync = await postSessionToken(
-    await user.getIdToken(),
+    await user.getIdToken(false),
     signal
   );
   if (initialSync.photoSyncFailed) {

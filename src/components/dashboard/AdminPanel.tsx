@@ -168,11 +168,24 @@ export function AdminPanel({
     }
     clearFormError("meals");
     if (!beginSubmission("meals")) return;
+    const submittedMeals = mealInputs;
+    setMealInputs((previous) => Object.fromEntries(
+      Object.keys(previous).map((memberId) => [
+        memberId,
+        { breakfast: 0, lunch: 0, dinner: 0 },
+      ])
+    ));
     try {
-      await onSaveMeals(mealDate, mealInputs);
+      await onSaveMeals(mealDate, submittedMeals);
       toast.success("Daily meals saved successfully.");
     } catch (error) {
       console.error("Save meals failed:", error);
+      setMealInputs((current) => {
+        const hasNewInput = Object.values(current).some((meals) =>
+          meals.breakfast > 0 || meals.lunch > 0 || meals.dinner > 0
+        );
+        return hasNewInput ? current : submittedMeals;
+      });
       toast.error(getFirestoreWriteErrorMessage(error, "Failed to save daily meals. Please try again."));
     } finally {
       finishSubmission("meals");
@@ -205,15 +218,22 @@ export function AdminPanel({
     }
     clearFormError("bazar");
     if (!beginSubmission("bazar")) return;
+    const submittedDate = bazarDate;
+    const submittedDescription = bazarDesc;
+    const submittedBuyerIds = selectedBuyerIds;
+    setBazarAmount("");
+    setBazarDesc("");
+    setBazarMoreOptionsOpen(false);
+    setSelectedBuyerIds([]);
     try {
-      await onAddBazar(bazarDate, amount, bazarDesc, selectedBuyerIds);
-      setBazarAmount("");
-      setBazarDesc("");
-      setBazarMoreOptionsOpen(false);
-      setSelectedBuyerIds([]);
+      await onAddBazar(submittedDate, amount, submittedDescription, submittedBuyerIds);
       toast.success("Bazar entry added successfully.");
     } catch (error) {
       console.error("Add bazar failed:", error);
+      setBazarAmount((current) => current || String(amount));
+      setBazarDesc((current) => current || submittedDescription);
+      setBazarMoreOptionsOpen(Boolean(submittedDescription));
+      setSelectedBuyerIds((current) => current.length > 0 ? current : submittedBuyerIds);
       toast.error(getFirestoreWriteErrorMessage(error, "Failed to add bazar entry. Please try again."));
     } finally {
       finishSubmission("bazar");
@@ -234,20 +254,25 @@ export function AdminPanel({
     }
     clearFormError("deposit");
     if (!beginSubmission("deposit")) return;
+    const submittedDate = depositDate;
+    const submittedNote = depositNote;
+    setDepositAmount("");
+    setDepositNote("");
+    setDepositNoteOpen(false);
     try {
       await onAddDeposit(
         member.id,
         member.name,
         amount,
-        depositDate,
-        depositNote
+        submittedDate,
+        submittedNote
       );
-      setDepositAmount("");
-      setDepositNote("");
-      setDepositNoteOpen(false);
       toast.success("Deposit added successfully.");
     } catch (error) {
       console.error("Add deposit failed:", error);
+      setDepositAmount((current) => current || String(amount));
+      setDepositNote((current) => current || submittedNote);
+      setDepositNoteOpen(Boolean(submittedNote));
       toast.error(getFirestoreWriteErrorMessage(error, "Failed to add deposit. Please try again."));
     } finally {
       finishSubmission("deposit");
@@ -257,12 +282,15 @@ export function AdminPanel({
   async function handleSaveBills() {
     if (!onUpdateBills) return;
     if (!beginSubmission("bills")) return;
+    const submittedBills = billInputs;
+    setBillDraft(submittedBills);
     try {
-      await onUpdateBills(billInputs);
+      await onUpdateBills(submittedBills);
       setBillDraft(null);
       toast.success("Bills saved successfully.");
     } catch (error) {
       console.error("Save bills failed:", error);
+      setBillDraft(null);
       toast.error(getFirestoreWriteErrorMessage(error, "Failed to save bills. Please try again."));
     } finally {
       finishSubmission("bills");
