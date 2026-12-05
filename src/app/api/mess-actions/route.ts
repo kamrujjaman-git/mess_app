@@ -23,8 +23,8 @@ import {
 import type { AuditCategory } from "@/lib/audit-log-types";
 import { isSuperAdminEmail } from "@/lib/roles";
 import {
-  consumeDepositEmailRateLimit,
   sendDepositReceiptEmails,
+  type EmailDeliveryResult,
 } from "@/lib/email";
 import { apiResponse, withApiObservability } from "@/lib/observability";
 import { consumeRateLimit, rateLimitResponse } from "@/lib/rate-limit";
@@ -37,6 +37,8 @@ const CARRY_FORWARD_CHUNK_SIZE = 400;
 const MESS_ACTION_RATE_LIMIT = 120;
 const MESS_ACTION_RATE_WINDOW_MS = 15 * 60 * 1000;
 const MEMBER_DIRECTORY_CACHE_TTL_MS = 30_000;
+const DEPOSIT_BALANCE_LOOKUP_TIMEOUT_MS = 1_000;
+const DEPOSIT_EMAIL_TIMEOUT_MS = 5_000;
 const OPERATIONAL_ACTIONS = new Set([
   "saveDailyMeals",
   "deleteDailyMeals",
@@ -362,12 +364,12 @@ async function writeWithLogs(
   actor: Actor,
   metadata: ActionMetadata,
   write: (transaction: Transaction) => Promise<unknown> | unknown,
-  afterPrimaryWrite?: () => void
+  afterPrimaryWrite?: () => Promise<void> | void
 ): Promise<void> {
   await firestore.runTransaction(async (transaction) => {
     await write(transaction);
   });
-  afterPrimaryWrite?.();
+  await afterPrimaryWrite?.();
   after(async () => {
     try {
       await writeActionLogs(firestore, actor, metadata);
@@ -585,7 +587,6 @@ function validateBills(value: unknown): {
 async function runOperationalAction(
   firestore: Firestore,
   actor: Actor,
-  uid: string,
   action: string,
   payload: JsonRecord,
   members: ServerMember[],
@@ -748,44 +749,83 @@ async function runOperationalAction(
           }
         : (transaction) => transaction.create(ref, { ...document, createdAt });
       if (!isUpdate) {
-        afterPrimaryWrite = () => {
+        afterPrimaryWrite = async () => {
+          const emailDeadline = Date.now() + DEPOSIT_EMAIL_TIMEOUT_MS;
           const recipients = members
-            .filter((member) => member.active && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(member.email))
-            .map((member) => member.email);
+            .filter((member) => member.active)
+            .map((member) => member.email.trim().toLowerCase())
+            .filter((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
           const uniqueRecipients = [...new Set(recipients)];
-          after(async () => {
-            try {
-              if (!process.env.SMTP_EMAIL || !process.env.SMTP_PASSWORD) {
-                console.warn("Deposit receipt emails were skipped because SMTP is not configured.");
-                return;
-              }
-              const emailLimit = await consumeDepositEmailRateLimit(firestore, uid);
-              if (!emailLimit.allowed) {
-                console.warn("Deposit receipt emails were skipped after reaching the per-account limit.");
-                return;
-              }
-              const currentBalance = await getCurrentMemberBalance(
-                firestore,
-                monthKey,
-                members,
-                memberId,
-                memberName
-              );
-              await sendDepositReceiptEmails(uniqueRecipients, {
-                memberName,
-                amount,
-                date,
-                note,
-                currentBalance,
-                recordedBy: actor.name,
-              });
-            } catch (error) {
-              const code = isRecord(error) && typeof error.code === "string"
-                ? error.code
-                : "unknown";
-              console.error("Could not send deposit receipt emails.", { code });
-            }
+          if (uniqueRecipients.length === 0) {
+            console.warn("Deposit receipt emails were not sent because no active member has a valid email address.");
+            return;
+          }
+          let balanceTimeoutId: ReturnType<typeof setTimeout> | undefined;
+          const currentBalance = await Promise.race([
+            getCurrentMemberBalance(
+              firestore,
+              monthKey,
+              members,
+              memberId,
+              memberName
+            ).catch((error) => {
+              const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
+              console.error("Could not calculate the balance for a deposit receipt.", { code });
+              return null;
+            }),
+            new Promise<null>((resolve) => {
+              balanceTimeoutId = setTimeout(() => {
+                console.warn("Deposit receipt balance lookup exceeded its 1-second limit.");
+                resolve(null);
+              }, DEPOSIT_BALANCE_LOOKUP_TIMEOUT_MS);
+            }),
+          ]);
+          if (balanceTimeoutId) clearTimeout(balanceTimeoutId);
+
+          const sendPromise = sendDepositReceiptEmails(uniqueRecipients, {
+            memberName,
+            amount,
+            date,
+            note,
+            currentBalance,
+            recordedBy: actor.name,
           });
+          let timeoutId: ReturnType<typeof setTimeout> | undefined;
+          const timeoutPromise = new Promise<EmailDeliveryResult>((resolve) => {
+            timeoutId = setTimeout(
+              () => resolve({
+                attempted: uniqueRecipients.length,
+                sent: 0,
+                failed: uniqueRecipients.length,
+                errors: [{
+                  recipient: null,
+                  code: "SMTP_SEND_TIMEOUT",
+                  responseCode: null,
+                  command: null,
+                  message: "Deposit receipt delivery exceeded the 5-second request limit.",
+                }],
+              }),
+              Math.max(0, emailDeadline - Date.now())
+            );
+          });
+          let delivery: EmailDeliveryResult;
+          try {
+            delivery = await Promise.race([sendPromise, timeoutPromise]);
+          } catch (error) {
+            const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
+            console.error("Deposit receipt email delivery could not be completed.", { code });
+            return;
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
+          }
+          if (delivery.failed > 0) {
+            console.error("Deposit receipt emails were not delivered to all active members.", {
+              attempted: delivery.attempted,
+              sent: delivery.sent,
+              failed: delivery.failed,
+              errors: delivery.errors,
+            });
+          }
         };
       }
       break;
@@ -1119,7 +1159,6 @@ export async function POST(request: Request): Promise<Response> {
         const result = await runOperationalAction(
           firestore,
           actor,
-          decodedToken.uid,
           action,
           payload,
           members,

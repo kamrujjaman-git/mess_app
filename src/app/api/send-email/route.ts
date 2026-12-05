@@ -1,8 +1,8 @@
-import { after } from "next/server";
 import { getAdminAuth, getAdminFirestore } from "@/lib/firebase-admin";
 import {
   consumeDepositEmailRateLimit,
   sendDepositReceiptEmails,
+  verifySmtpTransport,
   type DepositReceiptEmail,
 } from "@/lib/email";
 import { isSuperAdminEmail } from "@/lib/roles";
@@ -180,11 +180,6 @@ async function queueDepositReceipt(
     return apiResponse({ ok: false, error: "The deposit receipt does not match a saved deposit." }, 409, "deposit-validation");
   }
 
-  if (!process.env.SMTP_EMAIL || !process.env.SMTP_PASSWORD) {
-    console.warn("Deposit receipt emails were skipped because SMTP is not configured.");
-    return apiResponse({ ok: true, queued: 0, skipped: true });
-  }
-
   let limit: { allowed: boolean; retryAfterSeconds: number };
   try {
     limit = await consumeDepositEmailRateLimit(getAdminFirestore(), authorization.uid);
@@ -196,15 +191,42 @@ async function queueDepositReceipt(
   }
 
   const recipients = authorization.activeRecipients;
-  after(async () => {
-    try {
-      await sendDepositReceiptEmails(recipients, receipt);
-    } catch (error) {
-      const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
-      console.error("Could not send queued deposit receipt emails.", { code });
+  const delivery = await sendDepositReceiptEmails(recipients, receipt);
+  if (delivery.failed > 0) {
+    return apiResponse({ ok: false, ...delivery }, 502, "email-delivery");
+  }
+  return apiResponse({ ok: true, ...delivery }, 200, "complete");
+}
+
+export async function GET(request: Request) {
+  return withApiObservability(request, "/api/send-email", async () => {
+    const authorization = request.headers.get("authorization") ?? "";
+    const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+    if (!token) {
+      return apiResponse({ ok: false, error: "A Super Admin session is required." }, 401, "authorization");
     }
+
+    let decodedToken: Awaited<ReturnType<ReturnType<typeof getAdminAuth>["verifyIdToken"]>>;
+    try {
+      decodedToken = await getAdminAuth().verifyIdToken(token, true);
+    } catch {
+      return apiResponse({ ok: false, error: "The session is invalid or could not be verified." }, 401, "token-verification");
+    }
+    if (
+      decodedToken.email_verified !== true ||
+      typeof decodedToken.email !== "string" ||
+      !isSuperAdminEmail(decodedToken.email.trim().toLowerCase())
+    ) {
+      return apiResponse({ ok: false, error: "Only the Super Admin can verify SMTP." }, 403, "account-validation");
+    }
+
+    const health = await verifySmtpTransport();
+    return apiResponse(
+      health,
+      health.verified ? 200 : 503,
+      health.configured ? "smtp-verification" : "smtp-configuration"
+    );
   });
-  return apiResponse({ ok: true, queued: recipients.length });
 }
 
 export async function POST(request: Request) {
