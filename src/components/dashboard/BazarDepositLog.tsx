@@ -24,6 +24,7 @@ import {
   getTodayDateString,
   isDateOnOrBeforeToday,
   normalizeBazarBuyerIds,
+  parseMoneyInput,
   type BazarEntry,
   type BillField,
   type DepositEntry,
@@ -261,8 +262,8 @@ export const BazarDepositLog = memo(function BazarDepositLog({
 
   async function saveBazar(id: string) {
     if (!onEditBazar) return;
-    const amount = Math.round(parseFloat(bazarAmount));
-    if (!amount || amount <= 0 || !isDateOnOrBeforeToday(bazarDate)) {
+    const amount = parseMoneyInput(bazarAmount);
+    if (!Number.isFinite(amount) || amount <= 0 || !isDateOnOrBeforeToday(bazarDate)) {
       toast.error("Please enter a valid bazar amount.");
       return;
     }
@@ -313,9 +314,9 @@ export const BazarDepositLog = memo(function BazarDepositLog({
 
   async function saveDeposit(id: string) {
     if (!onEditDeposit) return;
-    const amount = Math.round(parseFloat(depositAmount));
+    const amount = parseMoneyInput(depositAmount);
     const member = members.find((m) => m.id === depositMemberId);
-    if (!amount || amount <= 0 || !member || !isDateOnOrBeforeToday(depositDate)) {
+    if (!Number.isFinite(amount) || amount <= 0 || !member || !isDateOnOrBeforeToday(depositDate)) {
       toast.error("Please enter a valid deposit amount and member.");
       return;
     }
@@ -353,7 +354,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
 
   async function saveBill(field: BillField) {
     if (!onEditBill) return;
-    const value = Math.round(parseFloat(billValue) || 0);
+    const value = parseMoneyInput(billValue) || 0;
     setSaving(field);
     setEditingBillField(null);
     try {
@@ -455,6 +456,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
         <PremiumDatePicker value={bazarDate} onChange={setBazarDate} label="Date" maxDate={getTodayDateString()} />
         <input
           type="number"
+          onWheel={(event) => event.currentTarget.blur()}
           placeholder="Amount (৳)"
           value={bazarAmount}
           onChange={(event) => setBazarAmount(event.target.value)}
@@ -572,6 +574,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
         </select>
         <input
           type="number"
+          onWheel={(event) => event.currentTarget.blur()}
           placeholder="Amount (৳)"
           value={depositAmount}
           onChange={(event) => setDepositAmount(event.target.value)}
@@ -646,6 +649,7 @@ export const BazarDepositLog = memo(function BazarDepositLog({
       <div className="space-y-3">
         <input
           type="number"
+          onWheel={(event) => event.currentTarget.blur()}
           value={billValue}
           onChange={(event) => setBillValue(event.target.value)}
           className={`${inputClass} tabular-nums`}

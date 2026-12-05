@@ -106,8 +106,8 @@ async function syncSessionCookie(user: User, signal: AbortSignal): Promise<void>
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<User | null>(() => auth.currentUser);
+  const [loading, setLoading] = useState(() => auth.currentUser === null);
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [sessionRetryCount, setSessionRetryCount] = useState(0);

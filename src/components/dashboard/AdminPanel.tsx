@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { ArrowRightLeft, ChevronDown, Loader2, Save, Plus } from "lucide-react";
 import type { Member, MemberMeals, MonthBills } from "@/lib/mess";
-import { getActiveMembers, getTodayDateString, isDateOnOrBeforeToday } from "@/lib/mess";
+import { getActiveMembers, getTodayDateString, isDateOnOrBeforeToday, parseMoneyInput } from "@/lib/mess";
 import { AnimatedFormError } from "@/components/ui/AnimatedFormError";
 import { ManageMembers } from "./ManageMembers";
 import { ActivityLog } from "./ActivityLog";
@@ -45,6 +45,13 @@ type EntryFormKey = "meals" | "bazar" | "deposit";
 interface FormErrorState {
   message: string;
   attempt: number;
+}
+
+interface BillInputDraft {
+  houseRent: string;
+  buaBill: string;
+  otherBills: string;
+  otherBillsDescription: string;
 }
 
 const DEPOSIT_QUICK_AMOUNTS = [500, 1000, 2000, 5000];
@@ -103,12 +110,17 @@ export function AdminPanel({
   const [depositNote, setDepositNote] = useState("");
   const [depositNoteOpen, setDepositNoteOpen] = useState(false);
 
-  const [billDraft, setBillDraft] = useState<MonthBills | null>(null);
+  const [billDraft, setBillDraft] = useState<BillInputDraft | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<Partial<Record<EntryFormKey, FormErrorState>>>({});
   const [carryForwardOpen, setCarryForwardOpen] = useState(false);
   const inFlightSubmissionsRef = useRef(new Set<string>());
-  const billInputs = billDraft ?? bills;
+  const billInputs = billDraft ?? {
+    houseRent: String(bills.houseRent || ""),
+    buaBill: String(bills.buaBill || ""),
+    otherBills: String(bills.otherBills || ""),
+    otherBillsDescription: bills.otherBillsDescription,
+  };
   const selectedDepositMemberId = activeMembers.some((member) => member.id === depositMemberId)
     ? depositMemberId
     : activeMembers[0]?.id ?? "";
@@ -203,8 +215,8 @@ export function AdminPanel({
 
   async function handleAddBazar() {
     if (!onAddBazar) return;
-    const amount = Math.round(parseFloat(bazarAmount));
-    if (!amount || amount <= 0) {
+    const amount = parseMoneyInput(bazarAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
       showFormError("bazar", "Enter a bazar amount greater than zero.");
       return;
     }
@@ -242,9 +254,9 @@ export function AdminPanel({
 
   async function handleAddDeposit() {
     if (!onAddDeposit) return;
-    const amount = Math.round(parseFloat(depositAmount));
+    const amount = parseMoneyInput(depositAmount);
     const member = members.find((m) => m.id === depositMemberId);
-    if (!amount || amount <= 0 || !member) {
+    if (!Number.isFinite(amount) || amount <= 0 || !member) {
       showFormError("deposit", "Choose a member and enter a deposit amount greater than zero.");
       return;
     }
@@ -281,16 +293,28 @@ export function AdminPanel({
 
   async function handleSaveBills() {
     if (!onUpdateBills) return;
+    const submittedInputs = billInputs;
+    const submittedBills: MonthBills = {
+      houseRent: parseMoneyInput(submittedInputs.houseRent),
+      buaBill: parseMoneyInput(submittedInputs.buaBill),
+      otherBills: parseMoneyInput(submittedInputs.otherBills),
+      otherBillsDescription: submittedInputs.otherBillsDescription,
+    };
+    if (
+      [submittedBills.houseRent, submittedBills.buaBill, submittedBills.otherBills]
+        .some((amount) => !Number.isFinite(amount) || amount < 0)
+    ) {
+      toast.error("Enter valid non-negative bill amounts.");
+      return;
+    }
     if (!beginSubmission("bills")) return;
-    const submittedBills = billInputs;
-    setBillDraft(submittedBills);
+    setBillDraft(submittedInputs);
     try {
       await onUpdateBills(submittedBills);
       setBillDraft(null);
       toast.success("Bills saved successfully.");
     } catch (error) {
       console.error("Save bills failed:", error);
-      setBillDraft(null);
       toast.error(getFirestoreWriteErrorMessage(error, "Failed to save bills. Please try again."));
     } finally {
       finishSubmission("bills");
@@ -392,6 +416,7 @@ export function AdminPanel({
                         <input
                           key={field}
                           type="number"
+                          onWheel={(event) => event.currentTarget.blur()}
                           step="0.5"
                           min="0"
                           placeholder={field[0].toUpperCase()}
@@ -448,6 +473,7 @@ export function AdminPanel({
                   <span className="block text-xs font-medium text-secondary dark:text-secondary">Amount (৳)</span>
                   <input
                     type="number"
+                    onWheel={(event) => event.currentTarget.blur()}
                     value={bazarAmount}
                     onChange={(e) => {
                       setBazarAmount(e.target.value);
@@ -580,6 +606,7 @@ export function AdminPanel({
                   <span className="block text-xs font-medium text-secondary dark:text-secondary">Amount (৳)</span>
                   <input
                     type="number"
+                    onWheel={(event) => event.currentTarget.blur()}
                     value={depositAmount}
                     onChange={(e) => {
                       setDepositAmount(e.target.value);
@@ -674,11 +701,17 @@ export function AdminPanel({
                 </label>
                 <input
                   type="number"
-                  value={billInputs.houseRent || ""}
+                  onWheel={(event) => event.currentTarget.blur()}
+                  value={billInputs.houseRent}
                   onChange={(e) =>
                     setBillDraft((prev) => ({
-                      ...(prev ?? bills),
-                      houseRent: Math.round(parseFloat(e.target.value) || 0),
+                      ...(prev ?? {
+                        houseRent: String(bills.houseRent || ""),
+                        buaBill: String(bills.buaBill || ""),
+                        otherBills: String(bills.otherBills || ""),
+                        otherBillsDescription: bills.otherBillsDescription,
+                      }),
+                      houseRent: e.target.value,
                     }))
                   }
                   className={`${inputClass} tabular-nums`}
@@ -690,11 +723,17 @@ export function AdminPanel({
                 </label>
                 <input
                   type="number"
-                  value={billInputs.buaBill || ""}
+                  onWheel={(event) => event.currentTarget.blur()}
+                  value={billInputs.buaBill}
                   onChange={(e) =>
                     setBillDraft((prev) => ({
-                      ...(prev ?? bills),
-                      buaBill: Math.round(parseFloat(e.target.value) || 0),
+                      ...(prev ?? {
+                        houseRent: String(bills.houseRent || ""),
+                        buaBill: String(bills.buaBill || ""),
+                        otherBills: String(bills.otherBills || ""),
+                        otherBillsDescription: bills.otherBillsDescription,
+                      }),
+                      buaBill: e.target.value,
                     }))
                   }
                   className={`${inputClass} tabular-nums`}
@@ -710,7 +749,12 @@ export function AdminPanel({
                   value={billInputs.otherBillsDescription}
                   onChange={(e) =>
                     setBillDraft((prev) => ({
-                      ...(prev ?? bills),
+                      ...(prev ?? {
+                        houseRent: String(bills.houseRent || ""),
+                        buaBill: String(bills.buaBill || ""),
+                        otherBills: String(bills.otherBills || ""),
+                        otherBillsDescription: bills.otherBillsDescription,
+                      }),
                       otherBillsDescription: e.target.value,
                     }))
                   }
@@ -723,11 +767,17 @@ export function AdminPanel({
                 </label>
                 <input
                   type="number"
-                  value={billInputs.otherBills || ""}
+                  onWheel={(event) => event.currentTarget.blur()}
+                  value={billInputs.otherBills}
                   onChange={(e) =>
                     setBillDraft((prev) => ({
-                      ...(prev ?? bills),
-                      otherBills: Math.round(parseFloat(e.target.value) || 0),
+                      ...(prev ?? {
+                        houseRent: String(bills.houseRent || ""),
+                        buaBill: String(bills.buaBill || ""),
+                        otherBills: String(bills.otherBills || ""),
+                        otherBillsDescription: bills.otherBillsDescription,
+                      }),
+                      otherBills: e.target.value,
                     }))
                   }
                   className={`${inputClass} tabular-nums`}

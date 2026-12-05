@@ -497,7 +497,12 @@ export async function addDepositEntry(
 ): Promise<void> {
   assertEntryDate(monthKey, entry.date);
   assertPositiveAmount(entry.amount);
-  await postMessAction("addDepositEntry", { monthKey, id, entry, performedBy });
+  await postMessAction("addDepositEntry", {
+    monthKey,
+    id,
+    entry,
+    performedBy,
+  });
 }
 
 export async function updateDepositEntry(

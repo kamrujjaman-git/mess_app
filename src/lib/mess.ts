@@ -356,6 +356,11 @@ export function formatCurrency(value: number): string {
   return Number.isFinite(value) ? value.toFixed(2) : "0.00";
 }
 
+export function parseMoneyInput(rawAmount: unknown): number {
+  const amount = Number(String(rawAmount).trim());
+  return Number.isFinite(amount) ? Math.round(amount * 100) / 100 : Number.NaN;
+}
+
 export function calculateMessStats(
   dailyRecords: DailyMealRecord[],
   bazarEntries: BazarEntry[],

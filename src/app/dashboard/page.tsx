@@ -1,10 +1,9 @@
 "use client";
 
-import { Suspense, useEffect, useState, useCallback, useMemo } from "react";
+import { Suspense, useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { toast } from "react-hot-toast";
-import { createIdempotencyKey } from "@/lib/idempotency";
 import { useAuth } from "@/context/AuthContext";
 import { AccessDeniedScreen } from "@/components/AccessDeniedScreen";
 import { DashboardNav } from "@/components/dashboard/DashboardNav";
@@ -21,11 +20,17 @@ import { DailyMealsSheet } from "@/components/dashboard/DailyMealsSheet";
 import { BazarDepositLog } from "@/components/dashboard/BazarDepositLog";
 import { AdminPanel } from "@/components/dashboard/AdminPanel";
 import { EditProfileModal } from "@/components/dashboard/EditProfileModal";
-import { LogCardSkeleton, MealSheetSkeleton, SummaryCardSkeleton } from "@/components/dashboard/Skeletons";
+import {
+  AdminPanelSkeleton,
+  LogCardSkeleton,
+  MealSheetSkeleton,
+  SummaryCardSkeleton,
+  SummaryTableSkeleton,
+} from "@/components/dashboard/Skeletons";
 import {
   calculateMessStats,
+  getActiveMembers,
   formatMonthKey,
-  formatMonthLabel,
   type DailyMealRecord,
   type MemberMeals,
   type Member,
@@ -57,99 +62,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-interface EmailNotificationPayload {
-  type: "bazar" | "deposit";
-  recipientName: string;
-  amount: number;
-  date: string;
-  category: string;
-  items: string;
-  note: string;
-  recordedBy: string;
-  monthLabel: string;
-  shareAmount?: number;
-  summary?: {
-    meals: number;
-    totalCost: number;
-    deposited: number;
-    balance: number;
-  };
-}
-
-function formatNotificationDate(date: string): string {
-  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
-    ? new Date(`${date}T00:00:00`)
-    : new Date(date);
-  return Number.isNaN(parsedDate.getTime())
-    ? date
-    : parsedDate.toLocaleDateString("en-BD", {
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-      });
-}
-
-async function notifyByEmail(
-  user: { getIdToken: (forceRefresh?: boolean) => Promise<string> } | null,
-  recipients: Member[],
-  createPayload: (member: Member) => EmailNotificationPayload
-): Promise<void> {
-  const validRecipients = recipients.filter(
-    (member) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(member.email.trim())
-  );
-  if (validRecipients.length === 0) {
-    return;
-  }
-  if (!user) {
-    console.error("Deposit email notification skipped because no signed-in user is available.");
-    return;
-  }
-
-  try {
-    const idToken = await user.getIdToken(false);
-    const results = await Promise.allSettled(validRecipients.map(async (member) => {
-      const response = await fetch("/api/send-email", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-          "X-Idempotency-Key": createIdempotencyKey(),
-        },
-        body: JSON.stringify({
-          email: member.email.trim(),
-          notification: createPayload(member),
-        }),
-      });
-      let responseBody: unknown;
-      try {
-        responseBody = await response.json();
-      } catch {
-        throw new Error("Email service returned an invalid response.");
-      }
-      if (
-        !response.ok ||
-        !isRecord(responseBody) ||
-        responseBody.ok !== true ||
-        responseBody.skipped === true ||
-        responseBody.sent !== 1
-      ) {
-        throw new Error(
-          isRecord(responseBody) && typeof responseBody.error === "string"
-            ? responseBody.error
-            : "Email delivery failed."
-        );
-      }
-    }));
-    const failedRecipients = results.flatMap((result, index) =>
-      result.status === "rejected" ? [validRecipients[index].name] : []
-    );
-    if (failedRecipients.length > 0) {
-      console.error("Background email notifications failed for:", failedRecipients);
+type PendingOptimisticEntry =
+  | {
+      type: "bazar";
+      monthKey: string;
+      optimisticId: string;
+      firestoreId: string;
+      entry: BazarEntry;
+      requestCompleted: boolean;
+      snapshotReceived: boolean;
     }
-  } catch (error) {
-    console.error("Background email notification failed:", error);
-  }
-}
+  | {
+      type: "deposit";
+      monthKey: string;
+      optimisticId: string;
+      firestoreId: string;
+      entry: DepositEntry;
+      requestCompleted: boolean;
+      snapshotReceived: boolean;
+    };
 
 function getTabFromUrl(tab: string | null): DashboardTab {
   return tab === "cards" || tab === "summary" || tab === "meals" || tab === "logs" || tab === "admin"
@@ -206,10 +137,9 @@ function getDashboardBreadcrumbLabel(
 function DashboardLoading() {
   return (
     <div className="min-h-screen flex-1 px-4 py-6 sm:px-6 lg:px-8">
-      <div className="mx-auto w-full max-w-7xl space-y-6">
-        <div className="h-16 animate-pulse rounded-2xl bg-container/70 dark:bg-elevated/70" />
+      <div className="mx-auto w-full max-w-7xl">
+        <div className="mb-8 h-16 animate-pulse rounded-2xl border border-subtle/70 bg-container/60 dark:bg-elevated/50" />
         <SummaryCardSkeleton count={7} />
-        <LogCardSkeleton />
       </div>
     </div>
   );
@@ -235,6 +165,7 @@ function DashboardContent() {
 
   const [monthKey, setMonthKey] = useState(formatMonthKey(new Date()));
   const [monthData, setMonthData] = useState<MonthData | null>(null);
+  const pendingOptimisticEntries = useRef(new Map<string, PendingOptimisticEntry>());
   const [monthLoadedKey, setMonthLoadedKey] = useState("");
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState<{ monthKey: string; message: string } | null>(null);
@@ -345,11 +276,43 @@ function DashboardContent() {
     activeAdminSection
   );
   useEffect(() => {
-    if (!user || (!hasAccess && !accessLoading)) return;
+    if (!user || accessLoading || !hasAccess) return;
     const unsub = subscribeToMonthData(
       monthKey,
       (data) => {
-        setMonthData(data);
+        const nextData = {
+          ...data,
+          bazar: [...data.bazar],
+          deposits: [...data.deposits],
+        };
+        for (const [optimisticId, pending] of pendingOptimisticEntries.current) {
+          if (pending.monthKey !== monthKey) continue;
+
+          if (pending.type === "bazar") {
+            if (nextData.bazar.some((entry) => entry.id === pending.firestoreId)) {
+              pending.snapshotReceived = true;
+              if (pending.requestCompleted) pendingOptimisticEntries.current.delete(optimisticId);
+              continue;
+            }
+            const reconciledId = pending.requestCompleted ? pending.firestoreId : optimisticId;
+            if (!nextData.bazar.some((entry) => entry.id === reconciledId)) {
+              nextData.bazar.push({ ...pending.entry, id: reconciledId });
+            }
+            nextData.bazar.sort((a, b) => b.date.localeCompare(a.date));
+          } else {
+            if (nextData.deposits.some((entry) => entry.id === pending.firestoreId)) {
+              pending.snapshotReceived = true;
+              if (pending.requestCompleted) pendingOptimisticEntries.current.delete(optimisticId);
+              continue;
+            }
+            const reconciledId = pending.requestCompleted ? pending.firestoreId : optimisticId;
+            if (!nextData.deposits.some((entry) => entry.id === reconciledId)) {
+              nextData.deposits.push({ ...pending.entry, id: reconciledId });
+            }
+            nextData.deposits.sort((a, b) => b.date.localeCompare(a.date));
+          }
+        }
+        setMonthData(nextData);
         setMonthLoadedKey(monthKey);
         setDataLoading(false);
         setDataError(null);
@@ -377,6 +340,9 @@ function DashboardContent() {
   }, [monthKey, user, hasAccess, accessLoading, sessionLoading]);
 
   const currentDataError = dataError?.monthKey === monthKey ? dataError.message : null;
+  const [skeletonYear, skeletonMonth] = monthKey.split("-").map(Number);
+  const skeletonDayCount = new Date(skeletonYear, skeletonMonth, 0).getDate();
+  const skeletonMemberCount = Math.max(1, getActiveMembers(members).length);
   const stats = useMemo(
     () => monthData
       ? calculateMessStats(
@@ -540,8 +506,18 @@ function DashboardContent() {
 
   const handleAddBazar = useCallback(
     async (date: string, amount: number, description: string, buyerIds: string[] = []) => {
-      const id = crypto.randomUUID();
-      const optimisticEntry: BazarEntry = { id, date, amount, description, buyerIds };
+      const firestoreId = crypto.randomUUID();
+      const optimisticId = `temp-${Date.now()}-${crypto.randomUUID()}`;
+      const optimisticEntry: BazarEntry = { id: optimisticId, date, amount, description, buyerIds };
+      pendingOptimisticEntries.current.set(optimisticId, {
+        type: "bazar",
+        monthKey,
+        optimisticId,
+        firestoreId,
+        entry: optimisticEntry,
+        requestCompleted: false,
+        snapshotReceived: false,
+      });
       setMonthData((previous) => previous
         ? {
             ...previous,
@@ -553,12 +529,29 @@ function DashboardContent() {
           monthKey,
           { date, amount, description, buyerIds },
           user?.email || "System",
-          id
+          firestoreId
         );
-      } catch (error) {
+        const pending = pendingOptimisticEntries.current.get(optimisticId);
+        if (pending) {
+          pending.requestCompleted = true;
+          if (pending.snapshotReceived) pendingOptimisticEntries.current.delete(optimisticId);
+        }
         setMonthData((previous) => previous
-          ? { ...previous, bazar: previous.bazar.filter((entry) => entry.id !== id) }
+          ? {
+              ...previous,
+              bazar: previous.bazar.map((entry) =>
+                entry.id === optimisticId ? { ...entry, id: firestoreId } : entry
+              ),
+            }
           : previous);
+      } catch (error) {
+        const pending = pendingOptimisticEntries.current.get(optimisticId);
+        pendingOptimisticEntries.current.delete(optimisticId);
+        if (!pending?.snapshotReceived) {
+          setMonthData((previous) => previous
+            ? { ...previous, bazar: previous.bazar.filter((entry) => entry.id !== optimisticId) }
+            : previous);
+        }
         throw error;
       }
     },
@@ -608,8 +601,25 @@ function DashboardContent() {
       date: string,
       note: string
     ) => {
-      const id = crypto.randomUUID();
-      const optimisticEntry: DepositEntry = { id, memberId, memberName, amount, date, note };
+      const firestoreId = crypto.randomUUID();
+      const optimisticId = `temp-${Date.now()}-${crypto.randomUUID()}`;
+      const optimisticEntry: DepositEntry = {
+        id: optimisticId,
+        memberId,
+        memberName,
+        amount,
+        date,
+        note,
+      };
+      pendingOptimisticEntries.current.set(optimisticId, {
+        type: "deposit",
+        monthKey,
+        optimisticId,
+        firestoreId,
+        entry: optimisticEntry,
+        requestCompleted: false,
+        snapshotReceived: false,
+      });
       setMonthData((previous) => previous
         ? {
             ...previous,
@@ -621,41 +631,33 @@ function DashboardContent() {
           monthKey,
           { memberId, memberName, amount, date, note },
           user?.email || "System",
-          id
+          firestoreId
         );
-      } catch (error) {
+        const pending = pendingOptimisticEntries.current.get(optimisticId);
+        if (pending) {
+          pending.requestCompleted = true;
+          if (pending.snapshotReceived) pendingOptimisticEntries.current.delete(optimisticId);
+        }
         setMonthData((previous) => previous
-          ? { ...previous, deposits: previous.deposits.filter((entry) => entry.id !== id) }
+          ? {
+              ...previous,
+              deposits: previous.deposits.map((entry) =>
+                entry.id === optimisticId ? { ...entry, id: firestoreId } : entry
+              ),
+            }
           : previous);
+      } catch (error) {
+        const pending = pendingOptimisticEntries.current.get(optimisticId);
+        pendingOptimisticEntries.current.delete(optimisticId);
+        if (!pending?.snapshotReceived) {
+          setMonthData((previous) => previous
+            ? { ...previous, deposits: previous.deposits.filter((entry) => entry.id !== optimisticId) }
+            : previous);
+        }
         throw error;
       }
-      const recipient = members.find((member) => member.id === memberId);
-      void notifyByEmail(user, recipient ? [recipient] : [], () => {
-        const summary = stats?.members.find((member) => member.id === memberId);
-        return {
-          type: "deposit",
-          recipientName: memberName,
-          amount,
-          date: formatNotificationDate(date),
-          category: "Deposit",
-          items: "",
-          note: note.trim(),
-          recordedBy: user?.displayName || user?.email || "Mess administrator",
-          monthLabel: formatMonthLabel(date.slice(0, 7)),
-          ...(summary
-            ? {
-                summary: {
-                  meals: summary.totalMeals,
-                  totalCost: summary.mealCost,
-                  deposited: summary.totalDeposited + amount,
-                  balance: summary.finalBalance + amount,
-                },
-              }
-            : {}),
-        };
-      });
     },
-    [members, monthKey, stats, user]
+    [monthKey, user]
   );
 
   const handleEditDeposit = useCallback(
@@ -939,7 +941,7 @@ function DashboardContent() {
     [setMobileNavOpen]
   );
 
-  if (loading || accessLoading || !user) {
+  if (loading || !user) {
     return (
       <div className="flex flex-1 items-center justify-center min-h-screen">
         <Loader2 className="h-8 w-8 animate-spin text-brand" />
@@ -947,7 +949,7 @@ function DashboardContent() {
     );
   }
 
-  if (!hasAccess) {
+  if (!accessLoading && !hasAccess) {
     return (
       <AccessDeniedScreen
         email={user.email}
@@ -1005,9 +1007,21 @@ function DashboardContent() {
             {currentTab === "cards" ? (
               <SummaryCardSkeleton count={isAdmin ? 7 : 6} />
             ) : currentTab === "meals" ? (
-              <MealSheetSkeleton />
+              <MealSheetSkeleton
+                rowCount={skeletonDayCount}
+                memberCount={skeletonMemberCount}
+              />
             ) : currentTab === "summary" ? (
-              <div className="h-72 animate-pulse rounded-3xl border border-subtle/70 bg-container/50 dark:border-subtle dark:bg-elevated/50" />
+              <SummaryTableSkeleton
+                count={isAdmin
+                  ? members.length
+                  : members.filter((member) => member.status === "active").length}
+              />
+            ) : currentTab === "admin" ? (
+              <AdminPanelSkeleton
+                section={activeAdminSection}
+                memberCount={skeletonMemberCount}
+              />
             ) : (
               <LogCardSkeleton />
             )}

@@ -6,15 +6,25 @@ import { POST as syncMemberClaims } from "@/app/api/auth/claims/route";
 import { getAdminAuth, getAdminFirestore } from "@/lib/firebase-admin";
 import { isInvalidIdTokenError, normalizeEmail } from "@/lib/auth-claims";
 import {
+  calculateMessStats,
   formatCurrency,
   formatMonthKey,
   formatMonthLabel,
   getPreviousMonthKey,
   type BillField,
+  type BazarEntry,
   type CarryForwardBalance,
+  type DailyMealRecord,
+  type DepositEntry,
+  type Member,
+  type MonthBills,
 } from "@/lib/mess";
 import type { AuditCategory } from "@/lib/audit-log-types";
 import { isSuperAdminEmail } from "@/lib/roles";
+import {
+  consumeDepositEmailRateLimit,
+  sendDepositReceiptEmails,
+} from "@/lib/email";
 import { apiResponse, withApiObservability } from "@/lib/observability";
 import { consumeRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 import { createIdempotencyKey, withIdempotency } from "@/lib/idempotency";
@@ -25,6 +35,7 @@ const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 const CARRY_FORWARD_CHUNK_SIZE = 400;
 const MESS_ACTION_RATE_LIMIT = 120;
 const MESS_ACTION_RATE_WINDOW_MS = 15 * 60 * 1000;
+const MEMBER_DIRECTORY_CACHE_TTL_MS = 30_000;
 const OPERATIONAL_ACTIONS = new Set([
   "saveDailyMeals",
   "deleteDailyMeals",
@@ -74,6 +85,16 @@ interface Actor {
   email: string;
   name: string;
 }
+
+interface MemberDirectory {
+  settings: JsonRecord | undefined;
+  members: ServerMember[];
+  directoryExists: boolean;
+}
+
+let memberDirectoryCache: { value: MemberDirectory; expiresAt: number } | null = null;
+let memberDirectoryLoad: Promise<MemberDirectory> | null = null;
+let memberDirectoryCacheVersion = 0;
 
 class MessActionError extends Error {
   constructor(message: string, readonly status: number) {
@@ -149,6 +170,22 @@ function requiredNumber(value: unknown, label: string): number {
   return value;
 }
 
+function requiredMoneyAmount(value: unknown, label: string): number {
+  const amount = Math.round(requiredNumber(value, label) * 100) / 100;
+  if (!Number.isFinite(amount)) {
+    throw new MessActionError(`A valid ${label} is required.`, 400);
+  }
+  return amount;
+}
+
+function optionalText(value: unknown, label: string, maximumLength = 500): string {
+  if (typeof value === "undefined" || value === null) return "";
+  if (typeof value !== "string" || value.length > maximumLength) {
+    throw new MessActionError(`A valid ${label} is required.`, 400);
+  }
+  return value;
+}
+
 function normalizeBuyerIds(entry: JsonRecord): string[] {
   const candidateIds = Array.isArray(entry.buyerIds)
     ? entry.buyerIds
@@ -194,6 +231,82 @@ function parseDirectoryMembers(value: unknown, names?: unknown): ServerMember[] 
       role,
     };
   });
+}
+
+function invalidateMemberDirectoryCache(): void {
+  memberDirectoryCacheVersion += 1;
+  memberDirectoryCache = null;
+  memberDirectoryLoad = null;
+}
+
+async function getMemberDirectory(firestore: Firestore): Promise<MemberDirectory> {
+  const now = Date.now();
+  if (memberDirectoryCache && memberDirectoryCache.expiresAt > now) {
+    return memberDirectoryCache.value;
+  }
+  if (memberDirectoryLoad) return memberDirectoryLoad;
+
+  const cacheVersion = memberDirectoryCacheVersion;
+  const load = (async () => {
+    const snapshot = await firestore.doc("settings/members").get();
+    const settings = snapshot.data() as JsonRecord | undefined;
+    const value = {
+      settings,
+      members: parseDirectoryMembers(settings?.members, settings?.names),
+      directoryExists: snapshot.exists,
+    };
+    if (cacheVersion === memberDirectoryCacheVersion) {
+      memberDirectoryCache = {
+        value,
+        expiresAt: Date.now() + MEMBER_DIRECTORY_CACHE_TTL_MS,
+      };
+    }
+    return value;
+  })();
+  memberDirectoryLoad = load;
+  try {
+    return await load;
+  } finally {
+    if (memberDirectoryLoad === load) memberDirectoryLoad = null;
+  }
+}
+
+async function getCurrentMemberBalance(
+  firestore: Firestore,
+  monthKey: string,
+  members: ServerMember[],
+  memberId: string,
+  memberName: string
+): Promise<number | null> {
+  const [monthSnapshot, mealsSnapshot, bazarSnapshot, depositsSnapshot] = await Promise.all([
+    firestore.doc(`months/${monthKey}`).get(),
+    firestore.collection(`months/${monthKey}/dailyMeals`).get(),
+    firestore.collection(`months/${monthKey}/bazar`).get(),
+    firestore.collection(`months/${monthKey}/deposits`).get(),
+  ]);
+  const month = monthSnapshot.data();
+  const dataMembers: Member[] = members.map((member) => ({
+    ...member,
+    status: member.active ? "active" : "inactive",
+    isAdmin: member.role === "admin" || member.role === "super_admin",
+  }));
+  const stats = calculateMessStats(
+    mealsSnapshot.docs.map((snapshot) => snapshot.data() as DailyMealRecord),
+    bazarSnapshot.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() }) as BazarEntry),
+    depositsSnapshot.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() }) as DepositEntry),
+    {
+      houseRent: typeof month?.houseRent === "number" ? month.houseRent : 0,
+      buaBill: typeof month?.buaBill === "number" ? month.buaBill : 0,
+      otherBills: typeof month?.otherBills === "number" ? month.otherBills : 0,
+      otherBillsDescription: typeof month?.otherBillsDescription === "string"
+        ? month.otherBillsDescription
+        : "",
+    } satisfies MonthBills,
+    dataMembers
+  );
+  return stats.members.find((member) =>
+    member.id === memberId || member.name === memberName
+  )?.finalBalance ?? null;
 }
 
 function isAdminFromDirectory(
@@ -243,47 +356,17 @@ function validateDepositMember(
   }
 }
 
-function appendActionLogs(
-  transaction: Transaction,
-  firestore: Firestore,
-  actor: Actor,
-  metadata: ActionMetadata
-): void {
-  if (metadata.writeActivity !== false) {
-    const activityRef = metadata.activityId
-      ? firestore.collection("activity_logs").doc(metadata.activityId)
-      : firestore.collection("activity_logs").doc();
-    transaction.create(activityRef, {
-      id: activityRef.id,
-      action: metadata.action.trim().slice(0, 120) || "Activity",
-      details: metadata.details.trim().slice(0, 2000) || "No details provided.",
-      performedBy: actor.email,
-      timestamp: new Date().toISOString(),
-    });
-  }
-  if (metadata.writeAudit !== false) {
-    const auditRef = firestore.collection("audit_logs").doc();
-    transaction.create(auditRef, {
-      action: metadata.action.trim().slice(0, 80),
-      category: metadata.category,
-      actorEmail: actor.email,
-      actorName: actor.name.slice(0, 120),
-      summary: metadata.summary.trim().slice(0, 500),
-      monthKey: metadata.monthKey,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-  }
-}
-
 async function writeWithLogs(
   firestore: Firestore,
   actor: Actor,
   metadata: ActionMetadata,
-  write: (transaction: Transaction) => Promise<unknown> | unknown
+  write: (transaction: Transaction) => Promise<unknown> | unknown,
+  afterPrimaryWrite?: () => void
 ): Promise<void> {
   await firestore.runTransaction(async (transaction) => {
     await write(transaction);
   });
+  afterPrimaryWrite?.();
   after(async () => {
     try {
       await writeActionLogs(firestore, actor, metadata);
@@ -422,30 +505,32 @@ async function applyCarryForward(
         });
       }
 
-      if (toCreate.length > 0) {
-        const credit = toCreate
-          .filter(({ balance }) => balance.amount > 0)
-          .reduce((sum, { balance }) => sum + balance.amount, 0);
-        const due = toCreate
-          .filter(({ balance }) => balance.amount < 0)
-          .reduce((sum, { balance }) => sum + Math.abs(balance.amount), 0);
-        appendActionLogs(
-          transaction,
-          firestore,
-          actor,
-          makeMetadata(
-            "Carry-forward balance applied",
-            "deposits",
-            targetMonthKey,
-            `Carried forward ${toCreate.length} balance(s) from ${sourceMonthLabel} to ${formatMonthLabel(targetMonthKey)}.`,
-            `Carried forward ${toCreate.length} member balance(s) (Credit: ৳${formatCurrency(credit)}, Due: ৳${formatCurrency(due)}).`
-          )
-        );
-      }
-
       return toCreate.map(({ balance }) => balance);
     });
     createdBalances.push(...createdChunk);
+    if (createdChunk.length > 0) {
+      const credit = createdChunk
+        .filter((balance) => balance.amount > 0)
+        .reduce((sum, balance) => sum + balance.amount, 0);
+      const due = createdChunk
+        .filter((balance) => balance.amount < 0)
+        .reduce((sum, balance) => sum + Math.abs(balance.amount), 0);
+      const metadata = makeMetadata(
+        "Carry-forward balance applied",
+        "deposits",
+        targetMonthKey,
+        `Carried forward ${createdChunk.length} balance(s) from ${sourceMonthLabel} to ${formatMonthLabel(targetMonthKey)}.`,
+        `Carried forward ${createdChunk.length} member balance(s) (Credit: ৳${formatCurrency(credit)}, Due: ৳${formatCurrency(due)}).`
+      );
+      after(async () => {
+        try {
+          await writeActionLogs(firestore, actor, metadata);
+        } catch (error) {
+          const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
+          console.error("Could not write carry-forward logs after the primary update.", { code });
+        }
+      });
+    }
   }
 
   return createdBalances;
@@ -476,16 +561,16 @@ function validateBills(value: unknown): {
   otherBillsDescription: string;
 } {
   const bills = requiredRecord(value, "fixed-cost details");
-  const houseRent = requiredNumber(bills.houseRent, "house rent");
-  const buaBill = requiredNumber(bills.buaBill, "Bua bill");
-  const otherBills = requiredNumber(bills.otherBills, "other bills");
+  const houseRent = requiredMoneyAmount(bills.houseRent, "house rent");
+  const buaBill = requiredMoneyAmount(bills.buaBill, "Bua bill");
+  const otherBills = requiredMoneyAmount(bills.otherBills, "other bills");
   if ([houseRent, buaBill, otherBills].some((amount) => amount < 0)) {
     throw new MessActionError("Bill amounts cannot be negative.", 400);
   }
   return {
-    houseRent: Math.round(houseRent),
-    buaBill: Math.round(buaBill),
-    otherBills: Math.round(otherBills),
+    houseRent,
+    buaBill,
+    otherBills,
     otherBillsDescription: optionalString(
       bills.otherBillsDescription,
       "other bills description",
@@ -497,6 +582,7 @@ function validateBills(value: unknown): {
 async function runOperationalAction(
   firestore: Firestore,
   actor: Actor,
+  uid: string,
   action: string,
   payload: JsonRecord,
   members: ServerMember[],
@@ -509,6 +595,7 @@ async function runOperationalAction(
   const monthKey = requiredMonthKey(payload.monthKey);
   let metadata: ActionMetadata;
   let write: (transaction: Transaction) => Promise<unknown> | unknown;
+  let afterPrimaryWrite: (() => void) | undefined;
 
   switch (action) {
     case "saveDailyMeals": {
@@ -548,11 +635,11 @@ async function runOperationalAction(
     case "updateBazarEntry": {
       const entry = requiredRecord(payload.entry, "bazar entry");
       const date = requiredEntryDate(entry.date, monthKey);
-      const amount = requiredNumber(entry.amount, "amount");
+      const amount = requiredMoneyAmount(entry.amount, "amount");
       if (amount <= 0) {
         throw new MessActionError("Amounts must be greater than zero.", 400);
       }
-      const description = optionalString(entry.description, "description", 500);
+      const description = optionalText(entry.description, "description", 500);
       const buyerIds = normalizeBuyerIds(entry);
       validateMemberIds(buyerIds, members, directoryExists);
       const isUpdate = action === "updateBazarEntry";
@@ -565,13 +652,13 @@ async function runOperationalAction(
         isUpdate ? "Bazar Entry Updated" : "Bazar Entry Added",
         "bazar",
         monthKey,
-        `${isUpdate ? "Updated" : "Added"} a bazar entry of ৳${Math.round(amount)} for ${date}${description ? ` — ${description}` : ""}.`,
-        `${isUpdate ? "Updated" : "Added"} a bazar entry of ৳${Math.round(amount)} for ${date}${description ? `: ${description}` : ""}.`
+        `${isUpdate ? "Updated" : "Added"} a bazar entry of ৳${formatCurrency(amount)} for ${date}${description ? ` — ${description}` : ""}.`,
+        `${isUpdate ? "Updated" : "Added"} a bazar entry of ৳${formatCurrency(amount)} for ${date}${description ? `: ${description}` : ""}.`
       );
       const ref = firestore.doc(`months/${monthKey}/bazar/${entryId}`);
       const document = {
         date,
-        amount: Math.round(amount),
+        amount,
         description,
         buyerIds,
         buyerId: buyerIds[0] ?? null,
@@ -599,7 +686,7 @@ async function runOperationalAction(
     case "updateDepositEntry": {
       const entry = requiredRecord(payload.entry, "deposit entry");
       const date = requiredEntryDate(entry.date, monthKey);
-      const amount = requiredNumber(entry.amount, "amount");
+      const amount = requiredMoneyAmount(entry.amount, "amount");
       if (amount <= 0) {
         throw new MessActionError("Amounts must be greater than zero.", 400);
       }
@@ -608,7 +695,7 @@ async function runOperationalAction(
         : "";
       const memberName = requiredString(entry.memberName, "member name", 120);
       validateDepositMember({ memberId, memberName }, members, directoryExists);
-      const note = optionalString(entry.note, "deposit note", 500);
+      const note = optionalText(entry.note, "deposit note", 500);
       const isUpdate = action === "updateDepositEntry";
       const entryId = isUpdate
         ? requiredDocumentId(payload.id, "deposit entry ID")
@@ -619,20 +706,61 @@ async function runOperationalAction(
         isUpdate ? "Deposit Updated" : "Deposit Added",
         "deposits",
         monthKey,
-        `${isUpdate ? "Updated" : "Added"} a deposit of ৳${Math.round(amount)} for ${memberName} on ${date}.`,
-        `${isUpdate ? "Updated" : "Added"} a deposit of ৳${Math.round(amount)} for ${memberName} on ${date}${note ? `: ${note}` : ""}.`
+        `${isUpdate ? "Updated" : "Added"} a deposit of ৳${formatCurrency(amount)} for ${memberName} on ${date}.`,
+        `${isUpdate ? "Updated" : "Added"} a deposit of ৳${formatCurrency(amount)} for ${memberName} on ${date}${note ? `: ${note}` : ""}.`
       );
       const ref = firestore.doc(`months/${monthKey}/deposits/${entryId}`);
       const document = {
         ...(memberId ? { memberId } : {}),
         memberName,
-        amount: Math.round(amount),
+        amount,
         date,
         note,
       };
       write = (transaction) => isUpdate
         ? transaction.update(ref, document)
         : transaction.create(ref, document);
+      if (!isUpdate) {
+        afterPrimaryWrite = () => {
+          const recipients = members
+            .filter((member) => member.active && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(member.email))
+            .map((member) => member.email);
+          const uniqueRecipients = [...new Set(recipients)];
+          after(async () => {
+            try {
+              if (!process.env.SMTP_EMAIL || !process.env.SMTP_PASSWORD) {
+                console.warn("Deposit receipt emails were skipped because SMTP is not configured.");
+                return;
+              }
+              const emailLimit = await consumeDepositEmailRateLimit(firestore, uid);
+              if (!emailLimit.allowed) {
+                console.warn("Deposit receipt emails were skipped after reaching the per-account limit.");
+                return;
+              }
+              const currentBalance = await getCurrentMemberBalance(
+                firestore,
+                monthKey,
+                members,
+                memberId,
+                memberName
+              );
+              await sendDepositReceiptEmails(uniqueRecipients, {
+                memberName,
+                amount,
+                date,
+                note,
+                currentBalance,
+                recordedBy: actor.name,
+              });
+            } catch (error) {
+              const code = isRecord(error) && typeof error.code === "string"
+                ? error.code
+                : "unknown";
+              console.error("Could not send deposit receipt emails.", { code });
+            }
+          });
+        };
+      }
       break;
     }
     case "deleteDepositEntry": {
@@ -670,7 +798,7 @@ async function runOperationalAction(
       if (field !== "houseRent" && field !== "buaBill" && field !== "otherBills") {
         throw new MessActionError("A valid fixed-cost field is required.", 400);
       }
-      const value = requiredNumber(payload.value, "bill amount");
+      const value = requiredMoneyAmount(payload.value, "bill amount");
       if (value < 0) {
         throw new MessActionError("Bill amounts cannot be negative.", 400);
       }
@@ -683,12 +811,12 @@ async function runOperationalAction(
         `${labels[field]} updated`,
         "fixed_costs",
         monthKey,
-        `${labels[field]} was set to ৳${Math.round(value)} for ${monthKey}.`,
-        `${labels[field]} was set to ৳${Math.round(value)} for ${monthKey}.`
+        `${labels[field]} was set to ৳${formatCurrency(value)} for ${monthKey}.`,
+        `${labels[field]} was set to ৳${formatCurrency(value)} for ${monthKey}.`
       );
       write = (transaction) => transaction.set(
         firestore.doc(`months/${monthKey}`),
-        { [field]: Math.round(value) },
+        { [field]: value },
         { merge: true }
       );
       break;
@@ -739,7 +867,7 @@ async function runOperationalAction(
       throw new MessActionError("The requested action is not supported.", 400);
   }
 
-  return writeWithLogs(firestore, actor, metadata, write);
+  return writeWithLogs(firestore, actor, metadata, write, afterPrimaryWrite);
 }
 
 function delegatedRequest(
@@ -809,17 +937,13 @@ export async function POST(request: Request): Promise<Response> {
       return apiResponse({ ok: false, error: "The data service is temporarily unavailable." }, 503, "firestore-initialization");
     }
 
-    let settings: JsonRecord | undefined;
-    let members: ServerMember[];
-    let directoryExists: boolean;
+    let directory: MemberDirectory;
     try {
-      const membersSnapshot = await firestore.doc("settings/members").get();
-      settings = membersSnapshot.data() as JsonRecord | undefined;
-      members = parseDirectoryMembers(settings?.members, settings?.names);
-      directoryExists = membersSnapshot.exists;
+      directory = await getMemberDirectory(firestore);
     } catch {
       return apiResponse({ ok: false, error: "Could not load the member access directory." }, 503, "member-directory");
     }
+    const { settings, members, directoryExists } = directory;
     const admin = isAdminFromDirectory(callerEmail, settings, members);
     if (!superAdmin && !admin) {
       return apiResponse({ ok: false, error: "This account is read-only." }, 403, "authorization");
@@ -856,7 +980,11 @@ export async function POST(request: Request): Promise<Response> {
             : action === "deleteMember"
               ? deleteMember
               : syncMemberClaims;
-          return handler(delegatedRequest(request, path, token, payload));
+          const response = await handler(delegatedRequest(request, path, token, payload));
+          if (action === "manageMembers" || action === "deleteMember") {
+            invalidateMemberDirectoryCache();
+          }
+          return response;
         }
 
         if (action === "updateUserEmail") {
@@ -875,6 +1003,7 @@ export async function POST(request: Request): Promise<Response> {
             const userRef = firestore.doc(`users/${userDocId}`);
             transaction.set(userRef, { email, ...(hasName ? { name } : {}) }, { merge: true });
           });
+          invalidateMemberDirectoryCache();
           return apiResponse({ ok: true }, 200, "complete");
         }
 
@@ -915,6 +1044,7 @@ export async function POST(request: Request): Promise<Response> {
               adminEmails,
             });
           });
+          invalidateMemberDirectoryCache();
           return apiResponse({ ok: true }, 200, "complete");
         }
 
@@ -962,6 +1092,7 @@ export async function POST(request: Request): Promise<Response> {
         const result = await runOperationalAction(
           firestore,
           actor,
+          decodedToken.uid,
           action,
           payload,
           members,
