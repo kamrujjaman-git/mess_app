@@ -10,7 +10,7 @@ export interface DepositReceiptEmail {
   amount: number;
   date: string;
   note: string;
-  currentBalance: number | null;
+  currentBalance: number;
   recordedBy: string;
 }
 
@@ -169,13 +169,14 @@ function escapeHtml(value: string): string {
 }
 
 function formatAmount(value: number): string {
-  return `BDT ${value.toFixed(2)}`;
+  return `BDT ${Math.abs(value).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 function buildReceipt(email: DepositReceiptEmail): { subject: string; text: string; html: string } {
-  const balance = email.currentBalance === null
-    ? "Not available"
-    : `${formatAmount(Math.abs(email.currentBalance))}${email.currentBalance < 0 ? " due" : " credit"}`;
+  const balance = `${email.currentBalance < 0 ? "-" : ""}${formatAmount(email.currentBalance)}`;
   const rows = [
     ["Member name", email.memberName],
     ["Deposit amount", formatAmount(email.amount)],

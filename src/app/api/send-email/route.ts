@@ -5,6 +5,8 @@ import {
   verifySmtpTransport,
   type DepositReceiptEmail,
 } from "@/lib/email";
+import { calculateDepositReceiptBalance } from "@/lib/deposit-receipt-balance";
+import type { Member } from "@/lib/mess";
 import { isSuperAdminEmail } from "@/lib/roles";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiResponse, withApiObservability } from "@/lib/observability";
@@ -17,6 +19,7 @@ const MONTH_KEY_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 interface Authorization {
   uid: string;
   activeRecipients: string[];
+  members: Member[];
 }
 
 class SendEmailError extends Error {
@@ -50,6 +53,49 @@ function activeRecipientEmails(value: unknown): string[] {
     const email = entry.email.trim().toLowerCase();
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? [email] : [];
   }))];
+}
+
+function parseDirectoryMembers(value: unknown, names?: unknown): Member[] {
+  const entries = Array.isArray(value)
+    ? value.map((member, index) => [`member-${index + 1}`, member] as const)
+    : isRecord(value)
+      ? Object.entries(value)
+      : [];
+  if (entries.length === 0 && Array.isArray(names)) {
+    return names.map((name, index) => ({
+      id: `member-${index + 1}`,
+      name: typeof name === "string" ? name : `Member ${index + 1}`,
+      email: "",
+      status: "active",
+      active: true,
+    }));
+  }
+
+  return entries.flatMap(([key, value]) => {
+    if (!isRecord(value)) return [];
+    const status = value.status === "inactive" || value.status === "removed"
+      ? value.status
+      : "active";
+    return [{
+      id: typeof value.id === "string" ? value.id : key,
+      name: typeof value.name === "string" ? value.name : "",
+      email: typeof value.email === "string"
+        ? value.email.trim().toLowerCase()
+        : key.includes("@")
+          ? key.trim().toLowerCase()
+          : "",
+      status,
+      active: status === "active" &&
+        value.active !== false &&
+        value.isBlocked !== true &&
+        value.isRemoved !== true,
+      isAdmin: value.isAdmin === true ||
+        value.role === "admin" ||
+        value.role === "super_admin",
+      isBlocked: value.isBlocked === true,
+      isRemoved: value.isRemoved === true,
+    }];
+  });
 }
 
 async function authorizeRequest(request: Request): Promise<Authorization> {
@@ -107,13 +153,15 @@ async function authorizeRequest(request: Request): Promise<Authorization> {
   return {
     uid: decodedToken.uid,
     activeRecipients: activeRecipientEmails(settings.members),
+    members: parseDirectoryMembers(settings.members, settings.names),
   };
 }
 
-function parseReceipt(value: unknown): DepositReceiptEmail | null {
+type DepositReceiptInput = Omit<DepositReceiptEmail, "currentBalance">;
+
+function parseReceipt(value: unknown): DepositReceiptInput | null {
   if (!isRecord(value) || value.type !== "deposit") return null;
   const amount = value.amount;
-  const currentBalance = value.currentBalance;
   if (
     typeof value.memberName !== "string" ||
     !value.memberName.trim() ||
@@ -124,8 +172,7 @@ function parseReceipt(value: unknown): DepositReceiptEmail | null {
     !value.recordedBy.trim() ||
     typeof amount !== "number" ||
     !Number.isFinite(amount) ||
-    amount <= 0 ||
-    (currentBalance !== null && (typeof currentBalance !== "number" || !Number.isFinite(currentBalance)))
+    amount <= 0
   ) {
     return null;
   }
@@ -134,9 +181,6 @@ function parseReceipt(value: unknown): DepositReceiptEmail | null {
     amount: Math.round(amount * 100) / 100,
     date: value.date,
     note: value.note.slice(0, 500),
-    currentBalance: currentBalance === null
-      ? null
-      : Math.round(currentBalance * 100) / 100,
     recordedBy: value.recordedBy.trim().slice(0, 120),
   };
 }
@@ -157,13 +201,20 @@ async function queueDepositReceipt(
   const receipt = parseReceipt(body.notification);
   const monthKey = typeof body.monthKey === "string" ? body.monthKey : "";
   const depositId = typeof body.depositId === "string" ? body.depositId.trim() : "";
-  if (!receipt || !MONTH_KEY_PATTERN.test(monthKey) || !depositId || depositId.includes("/")) {
+  if (
+    !receipt ||
+    !MONTH_KEY_PATTERN.test(monthKey) ||
+    receipt.date.slice(0, 7) !== monthKey ||
+    !depositId ||
+    depositId.includes("/")
+  ) {
     return apiResponse({ ok: false, error: "A valid saved deposit is required." }, 400, "input-validation");
   }
 
+  const firestore = getAdminFirestore();
   let depositSnapshot;
   try {
-    depositSnapshot = await getAdminFirestore()
+    depositSnapshot = await firestore
       .doc(`months/${monthKey}/deposits/${depositId}`)
       .get();
   } catch {
@@ -190,8 +241,35 @@ async function queueDepositReceipt(
     return rateLimitResponse(limit.retryAfterSeconds, "Email sending limit reached. Try again later.");
   }
 
+  let currentBalance: number;
+  try {
+    currentBalance = await calculateDepositReceiptBalance(
+      firestore,
+      monthKey,
+      authorization.members,
+      {
+        id: depositId,
+        memberId: typeof savedDeposit?.memberId === "string" ? savedDeposit.memberId : undefined,
+        memberName: receipt.memberName,
+        amount: receipt.amount,
+        date: receipt.date,
+        note: receipt.note,
+      }
+    );
+  } catch (error) {
+    console.error("Could not calculate the balance for a deposit receipt.", {
+      code: isRecord(error) && typeof error.code === "string" ? error.code : "unknown",
+      message: error instanceof Error ? error.message : "Unknown error.",
+    });
+    return apiResponse(
+      { ok: false, error: "Could not calculate the member's current balance." },
+      503,
+      "balance-calculation"
+    );
+  }
+
   const recipients = authorization.activeRecipients;
-  const delivery = await sendDepositReceiptEmails(recipients, receipt);
+  const delivery = await sendDepositReceiptEmails(recipients, { ...receipt, currentBalance });
   if (delivery.failed > 0) {
     return apiResponse({ ok: false, ...delivery }, 502, "email-delivery");
   }

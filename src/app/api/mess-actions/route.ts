@@ -6,22 +6,19 @@ import { POST as syncMemberClaims } from "@/app/api/auth/claims/route";
 import { getAdminAuth, getAdminFirestore } from "@/lib/firebase-admin";
 import { isInvalidIdTokenError, normalizeEmail } from "@/lib/auth-claims";
 import {
-  calculateMessStats,
   formatCurrency,
   formatMonthKey,
   formatMonthLabel,
   getTimestampMillis,
   getPreviousMonthKey,
   type BillField,
-  type BazarEntry,
   type CarryForwardBalance,
-  type DailyMealRecord,
   type DepositEntry,
   type Member,
-  type MonthBills,
 } from "@/lib/mess";
 import type { AuditCategory } from "@/lib/audit-log-types";
 import { isSuperAdminEmail } from "@/lib/roles";
+import { calculateDepositReceiptBalance } from "@/lib/deposit-receipt-balance";
 import {
   sendDepositReceiptEmails,
   type EmailDeliveryResult,
@@ -37,7 +34,6 @@ const CARRY_FORWARD_CHUNK_SIZE = 400;
 const MESS_ACTION_RATE_LIMIT = 120;
 const MESS_ACTION_RATE_WINDOW_MS = 15 * 60 * 1000;
 const MEMBER_DIRECTORY_CACHE_TTL_MS = 30_000;
-const DEPOSIT_BALANCE_LOOKUP_TIMEOUT_MS = 1_000;
 const DEPOSIT_EMAIL_TIMEOUT_MS = 5_000;
 const OPERATIONAL_ACTIONS = new Set([
   "saveDailyMeals",
@@ -278,38 +274,14 @@ async function getCurrentMemberBalance(
   firestore: Firestore,
   monthKey: string,
   members: ServerMember[],
-  memberId: string,
-  memberName: string
-): Promise<number | null> {
-  const [monthSnapshot, mealsSnapshot, bazarSnapshot, depositsSnapshot] = await Promise.all([
-    firestore.doc(`months/${monthKey}`).get(),
-    firestore.collection(`months/${monthKey}/dailyMeals`).get(),
-    firestore.collection(`months/${monthKey}/bazar`).get(),
-    firestore.collection(`months/${monthKey}/deposits`).get(),
-  ]);
-  const month = monthSnapshot.data();
+  deposit: DepositEntry
+): Promise<number> {
   const dataMembers: Member[] = members.map((member) => ({
     ...member,
     status: member.active ? "active" : "inactive",
     isAdmin: member.role === "admin" || member.role === "super_admin",
   }));
-  const stats = calculateMessStats(
-    mealsSnapshot.docs.map((snapshot) => snapshot.data() as DailyMealRecord),
-    bazarSnapshot.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() }) as BazarEntry),
-    depositsSnapshot.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() }) as DepositEntry),
-    {
-      houseRent: typeof month?.houseRent === "number" ? month.houseRent : 0,
-      buaBill: typeof month?.buaBill === "number" ? month.buaBill : 0,
-      otherBills: typeof month?.otherBills === "number" ? month.otherBills : 0,
-      otherBillsDescription: typeof month?.otherBillsDescription === "string"
-        ? month.otherBillsDescription
-        : "",
-    } satisfies MonthBills,
-    dataMembers
-  );
-  return stats.members.find((member) =>
-    member.id === memberId || member.name === memberName
-  )?.finalBalance ?? null;
+  return calculateDepositReceiptBalance(firestore, monthKey, dataMembers, deposit);
 }
 
 function isAdminFromDirectory(
@@ -760,36 +732,21 @@ async function runOperationalAction(
             console.warn("Deposit receipt emails were not sent because no active member has a valid email address.");
             return;
           }
-          let balanceTimeoutId: ReturnType<typeof setTimeout> | undefined;
-          const currentBalance = await Promise.race([
-            getCurrentMemberBalance(
-              firestore,
-              monthKey,
-              members,
-              memberId,
-              memberName
-            ).catch((error) => {
-              const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
-              console.error("Could not calculate the balance for a deposit receipt.", { code });
-              return null;
-            }),
-            new Promise<null>((resolve) => {
-              balanceTimeoutId = setTimeout(() => {
-                console.warn("Deposit receipt balance lookup exceeded its 1-second limit.");
-                resolve(null);
-              }, DEPOSIT_BALANCE_LOOKUP_TIMEOUT_MS);
-            }),
-          ]);
-          if (balanceTimeoutId) clearTimeout(balanceTimeoutId);
-
-          const sendPromise = sendDepositReceiptEmails(uniqueRecipients, {
+          const sendPromise = getCurrentMemberBalance(firestore, monthKey, members, {
+            id: entryId,
+            memberId,
+            memberName,
+            amount,
+            date,
+            note,
+          }).then((currentBalance) => sendDepositReceiptEmails(uniqueRecipients, {
             memberName,
             amount,
             date,
             note,
             currentBalance,
             recordedBy: actor.name,
-          });
+          }));
           let timeoutId: ReturnType<typeof setTimeout> | undefined;
           const timeoutPromise = new Promise<EmailDeliveryResult>((resolve) => {
             timeoutId = setTimeout(
@@ -813,7 +770,10 @@ async function runOperationalAction(
             delivery = await Promise.race([sendPromise, timeoutPromise]);
           } catch (error) {
             const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
-            console.error("Deposit receipt email delivery could not be completed.", { code });
+            console.error("Could not calculate or deliver the deposit receipt email.", {
+              code,
+              message: error instanceof Error ? error.message : "Unknown error.",
+            });
             return;
           } finally {
             if (timeoutId) clearTimeout(timeoutId);
