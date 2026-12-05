@@ -30,7 +30,9 @@ import {
 import {
   calculateMessStats,
   getActiveMembers,
+  getTimestampMillis,
   formatMonthKey,
+  sortEntriesLatestFirst,
   type DailyMealRecord,
   type MemberMeals,
   type Member,
@@ -166,6 +168,12 @@ function DashboardContent() {
   const [monthKey, setMonthKey] = useState(formatMonthKey(new Date()));
   const [monthData, setMonthData] = useState<MonthData | null>(null);
   const pendingOptimisticEntries = useRef(new Map<string, PendingOptimisticEntry>());
+  const lastEntryCreatedAt = useRef(0);
+  const nextEntryCreatedAt = useCallback(() => {
+    const timestamp = Math.max(Date.now(), lastEntryCreatedAt.current + 1);
+    lastEntryCreatedAt.current = timestamp;
+    return timestamp;
+  }, []);
   const [monthLoadedKey, setMonthLoadedKey] = useState("");
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState<{ monthKey: string; message: string } | null>(null);
@@ -282,9 +290,22 @@ function DashboardContent() {
       (data) => {
         const nextData = {
           ...data,
-          bazar: [...data.bazar],
-          deposits: [...data.deposits],
+          bazar: sortEntriesLatestFirst(data.bazar),
+          deposits: sortEntriesLatestFirst(data.deposits),
         };
+        const latestBazarCreatedAt = nextData.bazar.reduce(
+          (latest, entry) => Math.max(latest, getTimestampMillis(entry.createdAt) ?? 0),
+          0
+        );
+        const latestDepositCreatedAt = nextData.deposits.reduce(
+          (latest, entry) => Math.max(latest, getTimestampMillis(entry.createdAt) ?? 0),
+          0
+        );
+        lastEntryCreatedAt.current = Math.max(
+          lastEntryCreatedAt.current,
+          latestBazarCreatedAt,
+          latestDepositCreatedAt
+        );
         for (const [optimisticId, pending] of pendingOptimisticEntries.current) {
           if (pending.monthKey !== monthKey) continue;
 
@@ -298,7 +319,6 @@ function DashboardContent() {
             if (!nextData.bazar.some((entry) => entry.id === reconciledId)) {
               nextData.bazar.push({ ...pending.entry, id: reconciledId });
             }
-            nextData.bazar.sort((a, b) => b.date.localeCompare(a.date));
           } else {
             if (nextData.deposits.some((entry) => entry.id === pending.firestoreId)) {
               pending.snapshotReceived = true;
@@ -309,9 +329,10 @@ function DashboardContent() {
             if (!nextData.deposits.some((entry) => entry.id === reconciledId)) {
               nextData.deposits.push({ ...pending.entry, id: reconciledId });
             }
-            nextData.deposits.sort((a, b) => b.date.localeCompare(a.date));
           }
         }
+        nextData.bazar = sortEntriesLatestFirst(nextData.bazar);
+        nextData.deposits = sortEntriesLatestFirst(nextData.deposits);
         setMonthData(nextData);
         setMonthLoadedKey(monthKey);
         setDataLoading(false);
@@ -508,7 +529,14 @@ function DashboardContent() {
     async (date: string, amount: number, description: string, buyerIds: string[] = []) => {
       const firestoreId = crypto.randomUUID();
       const optimisticId = `temp-${Date.now()}-${crypto.randomUUID()}`;
-      const optimisticEntry: BazarEntry = { id: optimisticId, date, amount, description, buyerIds };
+      const optimisticEntry: BazarEntry = {
+        id: optimisticId,
+        date,
+        createdAt: nextEntryCreatedAt(),
+        amount,
+        description,
+        buyerIds,
+      };
       pendingOptimisticEntries.current.set(optimisticId, {
         type: "bazar",
         monthKey,
@@ -521,7 +549,7 @@ function DashboardContent() {
       setMonthData((previous) => previous
         ? {
             ...previous,
-            bazar: [optimisticEntry, ...previous.bazar].sort((a, b) => b.date.localeCompare(a.date)),
+            bazar: sortEntriesLatestFirst([optimisticEntry, ...previous.bazar]),
           }
         : previous);
       try {
@@ -555,7 +583,7 @@ function DashboardContent() {
         throw error;
       }
     },
-    [monthKey, user]
+    [monthKey, nextEntryCreatedAt, user]
   );
 
   const handleEditBazar = useCallback(
@@ -564,9 +592,9 @@ function DashboardContent() {
       setMonthData((previous) => previous
         ? {
             ...previous,
-            bazar: previous.bazar.map((candidate) =>
-              candidate.id === id ? { ...candidate, ...entry, id } : candidate
-            ).sort((a, b) => b.date.localeCompare(a.date)),
+            bazar: sortEntriesLatestFirst(previous.bazar.map((candidate) =>
+              candidate.id === id ? { ...candidate, ...entry, id, updatedAt: Date.now() } : candidate
+            )),
           }
         : previous);
       try {
@@ -605,6 +633,7 @@ function DashboardContent() {
       const optimisticId = `temp-${Date.now()}-${crypto.randomUUID()}`;
       const optimisticEntry: DepositEntry = {
         id: optimisticId,
+        createdAt: nextEntryCreatedAt(),
         memberId,
         memberName,
         amount,
@@ -623,7 +652,7 @@ function DashboardContent() {
       setMonthData((previous) => previous
         ? {
             ...previous,
-            deposits: [optimisticEntry, ...previous.deposits].sort((a, b) => b.date.localeCompare(a.date)),
+            deposits: sortEntriesLatestFirst([optimisticEntry, ...previous.deposits]),
           }
         : previous);
       try {
@@ -657,7 +686,7 @@ function DashboardContent() {
         throw error;
       }
     },
-    [monthKey, user]
+    [monthKey, nextEntryCreatedAt, user]
   );
 
   const handleEditDeposit = useCallback(
@@ -675,9 +704,9 @@ function DashboardContent() {
       setMonthData((previous) => previous
         ? {
             ...previous,
-            deposits: previous.deposits.map((candidate) =>
-              candidate.id === id ? { ...candidate, ...entry, id } : candidate
-            ).sort((a, b) => b.date.localeCompare(a.date)),
+            deposits: sortEntriesLatestFirst(previous.deposits.map((candidate) =>
+              candidate.id === id ? { ...candidate, ...entry, id, updatedAt: Date.now() } : candidate
+            )),
           }
         : previous);
       try {

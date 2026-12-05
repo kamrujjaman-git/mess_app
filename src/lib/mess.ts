@@ -40,10 +40,73 @@ export interface DailyMealRecord {
 export interface BazarEntry {
   id: string;
   date: string;
+  createdAt?: number;
+  updatedAt?: number;
   amount: number;
   description: string;
   buyerIds?: string[];
   buyerId?: string | null;
+}
+
+export function getTimestampMillis(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (value instanceof Date) {
+    const millis = value.getTime();
+    return Number.isFinite(millis) ? millis : undefined;
+  }
+  if (typeof value === "string") {
+    const millis = Date.parse(value);
+    return Number.isFinite(millis) ? millis : undefined;
+  }
+  if (typeof value !== "object" || value === null) return undefined;
+
+  const timestamp = value as {
+    toMillis?: () => number;
+    seconds?: number;
+    nanoseconds?: number;
+  };
+  if (typeof timestamp.toMillis === "function") {
+    const millis = timestamp.toMillis();
+    return Number.isFinite(millis) ? millis : undefined;
+  }
+  if (typeof timestamp.seconds === "number") {
+    const millis =
+      timestamp.seconds * 1000 +
+      (typeof timestamp.nanoseconds === "number" ? timestamp.nanoseconds / 1_000_000 : 0);
+    return Number.isFinite(millis) ? millis : undefined;
+  }
+  return undefined;
+}
+
+export function compareEntriesLatestFirst<
+  T extends { id: string; date: string; createdAt?: number },
+>(a: T, b: T): number {
+  return (
+    b.date.localeCompare(a.date) ||
+    (getTimestampMillis(b.createdAt) ?? 0) - (getTimestampMillis(a.createdAt) ?? 0) ||
+    b.id.localeCompare(a.id)
+  );
+}
+
+export function sortEntriesLatestFirst<
+  T extends { id: string; date: string; createdAt?: number },
+>(entries: readonly T[]): T[] {
+  return [...entries].sort(compareEntriesLatestFirst);
+}
+
+export function sortByTimestampDescending<T extends { id: string }>(
+  entries: readonly T[],
+  getTimestamp: (entry: T) => unknown
+): T[] {
+  return entries
+    .map((entry) => ({
+      entry,
+      timestamp: getTimestampMillis(getTimestamp(entry)) ?? 0,
+    }))
+    .sort((a, b) => b.timestamp - a.timestamp || b.entry.id.localeCompare(a.entry.id))
+    .map(({ entry }) => entry);
 }
 
 export function normalizeBazarBuyerIds(
@@ -81,6 +144,8 @@ export function getBazarBuyerLabel(
 
 export interface DepositEntry {
   id: string;
+  createdAt?: number;
+  updatedAt?: number;
   memberId?: string;
   memberName: MemberName;
   amount: number;

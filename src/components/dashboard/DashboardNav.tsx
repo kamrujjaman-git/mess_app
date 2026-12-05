@@ -28,7 +28,7 @@ import {
 import { SwipeableListItem } from "./SwipeableListItem";
 import { PremiumDatePicker } from "@/components/ui/PremiumDatePicker";
 import { useToast } from "@/components/ui/ToastProvider";
-import { formatCurrency } from "@/lib/mess";
+import { formatCurrency, sortByTimestampDescending } from "@/lib/mess";
 import { DeleteConfirmationModal } from "@/components/ui/DeleteConfirmationModal";
 import { getFirestoreWriteErrorMessage } from "@/lib/firestore-errors";
 
@@ -134,7 +134,7 @@ export function DashboardNav({
           id: docSnap.id,
           ...(docSnap.data() as Omit<ActivityLog, "id">),
         })) as ActivityLog[];
-        setActivityLogs(logs);
+        setActivityLogs(sortByTimestampDescending(logs, (log) => log.timestamp));
       },
       (error) => {
         console.error("Could not subscribe to activity logs:", error);

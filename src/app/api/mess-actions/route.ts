@@ -10,6 +10,7 @@ import {
   formatCurrency,
   formatMonthKey,
   formatMonthLabel,
+  getTimestampMillis,
   getPreviousMonthKey,
   type BillField,
   type BazarEntry,
@@ -473,6 +474,7 @@ async function applyCarryForward(
   const sourceMonthLabel = formatMonthLabel(sourceMonthKey);
   const targetDate = `${targetMonthKey}-01`;
   const createdBalances: CarryForwardBalance[] = [];
+  const carryForwardCreatedAtBase = Date.now() - balances.length;
 
   for (let offset = 0; offset < balances.length; offset += CARRY_FORWARD_CHUNK_SIZE) {
     const chunk = balances.slice(offset, offset + CARRY_FORWARD_CHUNK_SIZE);
@@ -494,12 +496,13 @@ async function applyCarryForward(
       });
       const snapshots = await Promise.all(entries.map(({ ref }) => transaction.get(ref)));
       const toCreate = entries.filter((_, index) => !snapshots[index].exists);
-      for (const { balance, member, ref } of toCreate) {
+      for (const [index, { balance, member, ref }] of toCreate.entries()) {
         transaction.create(ref, {
           memberId: member?.id ?? balance.memberId,
           memberName: member?.name || balance.memberName,
           amount: balance.amount,
           date: targetDate,
+          createdAt: carryForwardCreatedAtBase + offset + index,
           note: `Carry forward from ${sourceMonthLabel}`,
           carryForwardFrom: sourceMonthKey,
         });
@@ -656,6 +659,7 @@ async function runOperationalAction(
         `${isUpdate ? "Updated" : "Added"} a bazar entry of ৳${formatCurrency(amount)} for ${date}${description ? `: ${description}` : ""}.`
       );
       const ref = firestore.doc(`months/${monthKey}/bazar/${entryId}`);
+      const createdAt = Date.now();
       const document = {
         date,
         amount,
@@ -663,9 +667,20 @@ async function runOperationalAction(
         buyerIds,
         buyerId: buyerIds[0] ?? null,
       };
-      write = (transaction) => isUpdate
-        ? transaction.update(ref, document)
-        : transaction.create(ref, document);
+      write = isUpdate
+        ? async (transaction) => {
+            const existing = await transaction.get(ref);
+            if (!existing.exists) {
+              throw new MessActionError("This bazar entry no longer exists.", 404);
+            }
+            const originalCreatedAt = getTimestampMillis(existing.get("createdAt"));
+            transaction.update(ref, {
+              ...document,
+              ...(originalCreatedAt === undefined ? {} : { createdAt: originalCreatedAt }),
+              updatedAt: Date.now(),
+            });
+          }
+        : (transaction) => transaction.create(ref, { ...document, createdAt });
       break;
     }
     case "deleteBazarEntry": {
@@ -710,6 +725,7 @@ async function runOperationalAction(
         `${isUpdate ? "Updated" : "Added"} a deposit of ৳${formatCurrency(amount)} for ${memberName} on ${date}${note ? `: ${note}` : ""}.`
       );
       const ref = firestore.doc(`months/${monthKey}/deposits/${entryId}`);
+      const createdAt = Date.now();
       const document = {
         ...(memberId ? { memberId } : {}),
         memberName,
@@ -717,9 +733,20 @@ async function runOperationalAction(
         date,
         note,
       };
-      write = (transaction) => isUpdate
-        ? transaction.update(ref, document)
-        : transaction.create(ref, document);
+      write = isUpdate
+        ? async (transaction) => {
+            const existing = await transaction.get(ref);
+            if (!existing.exists) {
+              throw new MessActionError("This deposit entry no longer exists.", 404);
+            }
+            const originalCreatedAt = getTimestampMillis(existing.get("createdAt"));
+            transaction.update(ref, {
+              ...document,
+              ...(originalCreatedAt === undefined ? {} : { createdAt: originalCreatedAt }),
+              updatedAt: Date.now(),
+            });
+          }
+        : (transaction) => transaction.create(ref, { ...document, createdAt });
       if (!isUpdate) {
         afterPrimaryWrite = () => {
           const recipients = members

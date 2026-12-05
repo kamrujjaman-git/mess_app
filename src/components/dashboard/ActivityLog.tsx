@@ -20,6 +20,7 @@ import {
   type AuditCategory,
   type AuditLogEntry,
 } from "@/lib/audit-log-types";
+import { sortByTimestampDescending } from "@/lib/mess";
 
 const PAGE_SIZE = 100;
 
@@ -95,9 +96,12 @@ export function ActivityLog() {
         if (cancelled) return;
         setError(null);
         setEntries(
-          firstPage.docs
-            .map((snapshot) => parseAuditEntry(snapshot.id, snapshot.data()))
-            .filter((entry): entry is AuditLogEntry => entry !== null)
+          sortByTimestampDescending(
+            firstPage.docs
+              .map((snapshot) => parseAuditEntry(snapshot.id, snapshot.data()))
+              .filter((entry): entry is AuditLogEntry => entry !== null),
+            (entry) => entry.createdAt
+          )
         );
         setCursor(firstPage.docs.at(-1) ?? null);
         setHasMore(firstPage.size === PAGE_SIZE);
@@ -123,9 +127,12 @@ export function ActivityLog() {
       const firstPage = await getFirstAuditPage();
       setError(null);
       setEntries(
-        firstPage.docs
-          .map((snapshot) => parseAuditEntry(snapshot.id, snapshot.data()))
-          .filter((entry): entry is AuditLogEntry => entry !== null)
+        sortByTimestampDescending(
+          firstPage.docs
+            .map((snapshot) => parseAuditEntry(snapshot.id, snapshot.data()))
+            .filter((entry): entry is AuditLogEntry => entry !== null),
+          (entry) => entry.createdAt
+        )
       );
       setCursor(firstPage.docs.at(-1) ?? null);
       setHasMore(firstPage.size === PAGE_SIZE);
@@ -148,12 +155,17 @@ export function ActivityLog() {
         startAfter(cursor),
         limit(PAGE_SIZE)
       ));
-      setEntries((previous) => [
-        ...previous,
-        ...nextPage.docs
-          .map((snapshot) => parseAuditEntry(snapshot.id, snapshot.data()))
-          .filter((entry): entry is AuditLogEntry => entry !== null),
-      ]);
+      setEntries((previous) =>
+        sortByTimestampDescending(
+          [
+            ...previous,
+            ...nextPage.docs
+              .map((snapshot) => parseAuditEntry(snapshot.id, snapshot.data()))
+              .filter((entry): entry is AuditLogEntry => entry !== null),
+          ],
+          (entry) => entry.createdAt
+        )
+      );
       setCursor(nextPage.docs.at(-1) ?? cursor);
       setHasMore(nextPage.size === PAGE_SIZE);
     } catch {

@@ -23,9 +23,12 @@ import {
   createEmptyDailyMeals,
   formatMonthKey,
   getPreviousMonthKey,
+  getTimestampMillis,
   getAllowedMemberEmails,
   getActiveMembers,
   isDateOnOrBeforeToday,
+  sortByTimestampDescending,
+  sortEntriesLatestFirst,
 } from "./mess";
 import { isSuperAdminEmail } from "./roles";
 
@@ -72,6 +75,24 @@ function assertNonNegativeAmount(amount: number): void {
   if (!Number.isFinite(amount) || amount < 0) {
     throw new Error("Bill amounts cannot be negative.");
   }
+}
+
+function normalizeEntryTimestamps(data: Record<string, unknown>): Record<string, unknown> {
+  const normalized = { ...data };
+  for (const field of ["createdAt", "updatedAt"] as const) {
+    const timestamp = getTimestampMillis(data[field]);
+    delete normalized[field];
+    if (timestamp !== undefined) normalized[field] = timestamp;
+  }
+  return normalized;
+}
+
+function parseBazarEntry(id: string, data: Record<string, unknown>): BazarEntry {
+  return { ...normalizeEntryTimestamps(data), id } as BazarEntry;
+}
+
+function parseDepositEntry(id: string, data: Record<string, unknown>): DepositEntry {
+  return { ...normalizeEntryTimestamps(data), id } as DepositEntry;
 }
 
 function assertSuperAdmin(): string {
@@ -399,7 +420,7 @@ export async function getBazarEntries(
 ): Promise<BazarEntry[]> {
   const q = query(bazarCollection(monthKey), orderBy("date", "desc"));
   const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as BazarEntry);
+  return sortEntriesLatestFirst(snap.docs.map((d) => parseBazarEntry(d.id, d.data())));
 }
 
 function normalizeBazarBuyerIds(entry: Omit<BazarEntry, "id">): string[] {
@@ -463,7 +484,7 @@ export async function getDepositEntries(
 ): Promise<DepositEntry[]> {
   const q = query(depositsCollection(monthKey), orderBy("date", "desc"));
   const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as DepositEntry);
+  return sortEntriesLatestFirst(snap.docs.map((d) => parseDepositEntry(d.id, d.data())));
 }
 
 export async function applyCarryForwardBalances(
@@ -571,10 +592,10 @@ export async function getActivityLogs(): Promise<ActivityLog[]> {
   const q = query(collection(db, "activity_logs"), orderBy("timestamp", "desc"));
   const snap = await getDocs(q);
 
-  return snap.docs.map((docSnap) => ({
+  return sortByTimestampDescending(snap.docs.map((docSnap) => ({
     id: docSnap.id,
     ...(docSnap.data() as Omit<ActivityLog, "id">),
-  })) as ActivityLog[];
+  })) as ActivityLog[], (log) => log.timestamp);
 }
 
 export async function deleteActivityLog(logId: string): Promise<void> {
@@ -653,8 +674,8 @@ export function subscribeToMonthData(
   const unsubBazar = onSnapshot(
     query(bazarCollection(monthKey), orderBy("date", "desc")),
     (snap) => {
-      bazar = snap.docs.map(
-        (d) => ({ id: d.id, ...d.data() }) as BazarEntry
+      bazar = sortEntriesLatestFirst(
+        snap.docs.map((d) => parseBazarEntry(d.id, d.data()))
       );
       emit();
     },
@@ -664,8 +685,8 @@ export function subscribeToMonthData(
   const unsubDeposits = onSnapshot(
     query(depositsCollection(monthKey), orderBy("date", "desc")),
     (snap) => {
-      deposits = snap.docs.map(
-        (d) => ({ id: d.id, ...d.data() }) as DepositEntry
+      deposits = sortEntriesLatestFirst(
+        snap.docs.map((d) => parseDepositEntry(d.id, d.data()))
       );
       emit();
     },

@@ -25,6 +25,7 @@ import {
   isDateOnOrBeforeToday,
   normalizeBazarBuyerIds,
   parseMoneyInput,
+  sortEntriesLatestFirst,
   type BazarEntry,
   type BillField,
   type DepositEntry,
@@ -228,11 +229,11 @@ export const BazarDepositLog = memo(function BazarDepositLog({
   const pendingDeletes = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   const visibleBazar = useMemo(
-    () => bazar.filter((entry) => !hiddenBazarIds.includes(entry.id)),
+    () => sortEntriesLatestFirst(bazar.filter((entry) => !hiddenBazarIds.includes(entry.id))),
     [bazar, hiddenBazarIds]
   );
   const visibleDeposits = useMemo(
-    () => deposits.filter((entry) => !hiddenDepositIds.includes(entry.id)),
+    () => sortEntriesLatestFirst(deposits.filter((entry) => !hiddenDepositIds.includes(entry.id))),
     [deposits, hiddenDepositIds]
   );
 
